@@ -848,7 +848,7 @@
     // ==================== CONSTANTS & DEFAULT STATE ====================
     const DB_NAME = 'QuadernoStudioDB_v2';
     const DB_VERSION = 1;
-    const BIBLE_CACHE_VERSION = 9;
+    const BIBLE_CACHE_VERSION = 10;
 
     const DEFAULT_SESSIONS = [
       { id: 'torre', name: 'La Torre di Guardia', icon: '📄', defaultSurface: 'pdf', jwUrl: 'https://www.jw.org/it/biblioteca-digitale/riviste/', jwLabel: 'Riviste' },
@@ -3017,6 +3017,9 @@
 
     function cleanJoinedVerseText(rawText, verseNum) {
       let s = (rawText || '')
+        // Rimuove eventuali asterischi o simboli di nota a pie' di pagina rimasti attaccati alle parole
+        .replace(/([A-Za-zÀ-ÖØ-öø-ÿ0-9»”\)\]])[\*\+]+(?=\s|[,.;:!?»”\)\]]|$)/g, '$1')
+        .replace(/(?:^|\s)[\*\+]+(?=\s|$)/g, ' ')
         .replace(/\s+/g, ' ')
         .replace(/\s+([,.;:!?»”\)\]\}])/g, '$1')
         .replace(/([«“\(\[\{])\s+/g, '$1')
@@ -3029,16 +3032,68 @@
       return s;
     }
 
-    function extractChaptersAndVersesFromDoc(doc, initialChapNum) {
+    function isBookOutlineDoc(doc, pageTitle) {
+      if (!doc || !doc.body) return false;
+      const body = doc.body;
+      // Se contiene veri marcatori di versetto biblico non e' un sommario
+      const hasRealVerseId = !!body.querySelector('[id^="chapter"][id*="_verse"], [id^="verse"], .vl, .v');
+      if (hasRealVerseId) return false;
+      const idNodes = body.querySelectorAll('[id]');
+      for (let i = 0; i < idNodes.length; i++) {
+        if (/^v\d{8}$/i.test(idNodes[i].getAttribute('id') || '')) return false;
+      }
+
+      const cleanTitle = (pageTitle || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+      if (/\b(contenuto|sommario|schema|outline|introduzione)\b/.test(cleanTitle)) return true;
+      if (body.querySelector('.outline, .bookOutline, [class*="outline"], .toc')) return true;
+
+      // Riconosce gli schemi dei capitoli del tipo "(1-21) ... (22-41) ... (1-12)"
+      const fullTxt = (body.textContent || '').replace(/\s+/g, ' ');
+      const rangeMatches = fullTxt.match(/\(\d{1,3}\s*[-–]\s*\d{1,3}\)/g);
+      if (rangeMatches && rangeMatches.length >= 4) return true;
+      return false;
+    }
+
+    function extractFootnotesFromDoc(doc, filePath, footnoteMap) {
+      if (!doc || !doc.body) return;
+      const baseFile = (filePath || '').split('/').pop().toLowerCase();
+      const candidates = doc.body.querySelectorAll('aside[id], [role="doc-footnote"][id], .footnote[id], .groupFootnote [id], div[id^="footnote"], p[id^="footnote"], div[id^="fn"], p[id^="fn"]');
+      candidates.forEach(el => {
+        const id = (el.getAttribute('id') || '').trim();
+        if (!id) return;
+        const clone = el.cloneNode(true);
+        clone.querySelectorAll('a.fn-back, a[epub\\:type="backlink"], .backlink').forEach(x => x.remove());
+        const txt = (clone.textContent || '').replace(/\s+/g, ' ').trim();
+        if (!txt) return;
+        if (!footnoteMap[id]) footnoteMap[id] = txt;
+        if (baseFile) footnoteMap[`${baseFile}#${id}`] = txt;
+      });
+    }
+
+    function extractChaptersAndVersesFromDoc(doc, initialChapNum, pageTitle = '') {
       const body = doc.body || doc.documentElement;
-      if (!body) return { chapterGroups: [], detectedBookIndex: null, plainBlocks: [] };
+      if (!body) return { chapterGroups: [], detectedBookIndex: null, plainBlocks: [], isOutline: false };
+
+      const outlineFlag = isBookOutlineDoc(doc, pageTitle);
       const clone = body.cloneNode(true);
       clone.querySelectorAll('script, style, nav, aside, .groupFootnote, .footnotes, .pageNum, [role="doc-footnote"]').forEach(el => el.remove());
+
+      const plainBlocks = [];
+      clone.querySelectorAll('h1, h2, h3, h4, p, li').forEach(el => {
+        const t = el.textContent.replace(/\s+/g, ' ').trim();
+        if (t && t.length > 1) plainBlocks.push(t);
+      });
+
+      // Le pagine di Sommario/Contenuto del libro non devono mai essere trattate come versetti del Cap. 1
+      if (outlineFlag) {
+        return { chapterGroups: [], detectedBookIndex: null, plainBlocks, isOutline: true };
+      }
 
       const chapterMap = new Map();
       let activeChap = initialChapNum || 1;
       let currentVerseNum = null;
       let currentBuf = [];
+      let currentFootnotes = [];
       let detectedBookIndex = null;
 
       const ensureChapterArr = (cNum) => {
@@ -3056,12 +3111,36 @@
               if (!existing.text.includes(cleaned)) {
                 existing.text = (existing.text + ' ' + cleaned).trim();
               }
+              if (currentFootnotes.length > 0) {
+                if (!Array.isArray(existing.footnotes)) existing.footnotes = [];
+                currentFootnotes.forEach(fn => {
+                  if (!existing.footnotes.some(x => x.key === fn.key)) existing.footnotes.push(fn);
+                });
+              }
             } else {
-              arr.push({ num: currentVerseNum, text: cleaned });
+              const entry = { num: currentVerseNum, text: cleaned };
+              if (currentFootnotes.length > 0) entry.footnotes = [...currentFootnotes];
+              arr.push(entry);
             }
           }
         }
         currentBuf = [];
+        currentFootnotes = [];
+      };
+
+      const recordFootnoteLink = (node) => {
+        const href = (node.getAttribute('href') || '').trim();
+        const marker = (node.textContent || '').trim() || '*';
+        if (!href) return;
+        const hashIdx = href.indexOf('#');
+        if (hashIdx === -1) return;
+        const frag = href.slice(hashIdx + 1).trim();
+        if (!frag) return;
+        const filePart = href.slice(0, hashIdx).split('/').pop().toLowerCase();
+        const key = filePart ? `${filePart}#${frag}` : frag;
+        if (!currentFootnotes.some(f => f.key === key || f.frag === frag)) {
+          currentFootnotes.push({ key, frag, marker: (marker === '+' ? '+' : '*') });
+        }
       };
 
       const isBlockTag = (tag) => /^(p|div|li|br|h1|h2|h3|h4|blockquote|tr|dd|dt)$/i.test(tag);
@@ -3081,9 +3160,16 @@
         const tag = node.tagName.toLowerCase();
         const idAttr = (node.getAttribute('id') || '').trim();
         const clsAttr = (node.getAttribute('class') || '').trim();
-        const epubType = (node.getAttribute('epub:type') || '').toLowerCase();
+        const epubType = ((node.getAttribute('epub:type') || '') + ' ' + (node.getAttribute('type') || '')).toLowerCase();
+        const hrefAttr = (node.getAttribute('href') || '').trim();
 
-        if (epubType.includes('footnote') || epubType.includes('noteref')) {
+        // Ignora sempre note a pie' di pagina / rimandi (ma salva il riferimento per il pulsante extra)
+        if (epubType.includes('footnote') || epubType.includes('noteref') || /-extracted\.xhtml/i.test(hrefAttr) || /#footnote/i.test(hrefAttr)) {
+          if (tag === 'a') recordFootnoteLink(node);
+          else {
+            const innerA = node.querySelector && node.querySelector('a[href]');
+            if (innerA) recordFootnoteLink(innerA);
+          }
           return;
         }
 
@@ -3101,7 +3187,6 @@
           flushVerse();
           if (cNum >= 1 && cNum <= 150) activeChap = cNum;
           if (vNum >= 1 && vNum <= 176) currentVerseNum = vNum;
-          // Se il nodo ha figli con testo (es. <p id="v01001001">testo...</p>), continua a visitarli!
           if (!node.textContent.trim()) return;
         } else if (mChapVerse) {
           const cNum = parseInt(mChapVerse[1], 10);
@@ -3140,9 +3225,14 @@
           }
         }
 
-        // 3. Numeri di versetto in <sup> o <span class="v|vl|verse|altsize">
+        // 3. Numeri di versetto in <sup> o <span class="v|vl|verse|altsize"> (e simboli nota * / + in <sup>)
         if (tag === 'sup' || ((tag === 'span' || tag === 'a') && /\b(v|vl|verse|verseNum|altsize)\b/i.test(clsAttr))) {
           const txtTrim = node.textContent.trim();
+          if (/^[\*\+#]+$/.test(txtTrim)) {
+            const innerA = tag === 'a' ? node : (node.querySelector && node.querySelector('a[href]'));
+            if (innerA) recordFootnoteLink(innerA);
+            return;
+          }
           if (/^\d{1,3}$/.test(txtTrim)) {
             const n = parseInt(txtTrim, 10);
             if (n >= 1 && n <= 176) {
@@ -3155,11 +3245,12 @@
           }
         }
 
-        // 4. Link di nota a pie' di pagina o rimandi (*, +, #)
+        // 4. Link di nota a pie' di pagina o rimandi (*, +, #, lettere di riferimento)
         if (tag === 'a') {
           const t = node.textContent.trim();
           const hasFnClass = /\b(fn|b|footnote|xref|noteref)\b/i.test(clsAttr);
-          if (hasFnClass || t === '*' || t === '+' || t === '#' || (/^[a-z]$/.test(t) && node.getAttribute('href'))) {
+          if (hasFnClass || /^[\*\+#]+$/.test(t) || (/^[a-z]$/.test(t) && hrefAttr)) {
+            recordFootnoteLink(node);
             return;
           }
         }
@@ -3179,13 +3270,7 @@
         .filter(g => g.verses.length > 0)
         .sort((a, b) => a.num - b.num);
 
-      const plainBlocks = [];
-      clone.querySelectorAll('h1, h2, h3, h4, p, li').forEach(el => {
-        const t = el.textContent.replace(/\s+/g, ' ').trim();
-        if (t && t.length > 1) plainBlocks.push(t);
-      });
-
-      return { chapterGroups, detectedBookIndex, plainBlocks };
+      return { chapterGroups, detectedBookIndex, plainBlocks, isOutline: false };
     }
 
     async function indexAndLoadBibleBuffer(buffer) {
@@ -3252,55 +3337,9 @@
           spinePaths.push(p);
         }
       }
-      if (spinePaths.length === 0) {
-        Object.values(manifestMap).forEach(p => {
-          if (!spineSeen.has(p)) { spineSeen.add(p); spinePaths.push(p); }
-        });
-      }
-
-      // 3. Leggi i titoli ufficiali dall'indice EPUB (nav.xhtml e/o toc.ncx)
-      const tocTitleMap = {};
-      const recordTocTitle = (targetPath, label) => {
-        const cleanLabel = (label || '').replace(/\s+/g, ' ').trim();
-        if (!targetPath || !cleanLabel) return;
-        const key = targetPath.toLowerCase();
-        if (!tocTitleMap[key]) tocTitleMap[key] = cleanLabel;
-      };
-
-      if (navPath) {
-        const navEntry = getZipEntrySafe(zip, navPath);
-        if (navEntry) {
-          try {
-            const navStr = await navEntry.async('string');
-            const navDoc = parseXmlOrHtmlDoc(navStr);
-            const navBase = navPath.includes('/') ? navPath.slice(0, navPath.lastIndexOf('/') + 1) : '';
-            navDoc.querySelectorAll('nav a[href]').forEach(a => {
-              const target = resolveEpubPath(navBase, a.getAttribute('href'));
-              recordTocTitle(target, a.textContent);
-            });
-          } catch (_) {}
-        }
-      }
-      if (ncxPath) {
-        const ncxEntry = getZipEntrySafe(zip, ncxPath);
-        if (ncxEntry) {
-          try {
-            const ncxStr = await ncxEntry.async('string');
-            const ncxDoc = new DOMParser().parseFromString(ncxStr, 'application/xml');
-            const ncxBase = ncxPath.includes('/') ? ncxPath.slice(0, ncxPath.lastIndexOf('/') + 1) : '';
-            const points = ncxDoc.getElementsByTagName('navPoint');
-            for (let i = 0; i < points.length; i++) {
-              const pt = points[i];
-              const lbl = pt.getElementsByTagName('text')[0]?.textContent || '';
-              const src = pt.getElementsByTagName('content')[0]?.getAttribute('src') || '';
-              if (src && lbl) recordTocTitle(resolveEpubPath(ncxBase, src), lbl);
-            }
-          } catch (_) {}
-        }
-      }
-
-      // 4. Scansiona tutti i file dello spine in ordine di lettura
+      // 4. Scansiona tutti i file dello spine in ordine di lettura (raccogliendo anche le note extra dagli *-extracted.xhtml)
       const bookBuckets = {};
+      const footnoteMap = {};
       const introPages = [];
       const appendixPages = [];
       let seenAnyBibleBook = false;
@@ -3313,8 +3352,7 @@
           await new Promise(r => setTimeout(r, 0));
         }
         const path = spinePaths[i];
-        // Salta file di sole note a pie' di pagina o indice di navigazione
-        if (/(^|\/)(toc|nav|ncx)\.(xhtml|html)$/i.test(path) || /-extracted\.xhtml$/i.test(path)) {
+        if (/(^|\/)(toc|nav|ncx)\.(xhtml|html)$/i.test(path)) {
           continue;
         }
         const zf = getZipEntrySafe(zip, path);
@@ -3322,6 +3360,12 @@
 
         const htmlStr = await zf.async('string');
         const doc = parseXmlOrHtmlDoc(htmlStr);
+
+        // Estrae le note a pie' di pagina dai file *-extracted.xhtml e dagli <aside>
+        extractFootnotesFromDoc(doc, path, footnoteMap);
+        if (/-extracted\.xhtml$/i.test(path)) {
+          continue;
+        }
 
         const tocLabel = tocTitleMap[path.toLowerCase()] || '';
         const h1Text = (doc.querySelector('h1')?.textContent || '').replace(/\s+/g, ' ').trim();
@@ -3340,7 +3384,7 @@
         }
 
         const tentativeChap = detectChapterNumberFromDoc(doc, pageTitle, currentBookInfo, 1);
-        const { chapterGroups, detectedBookIndex, plainBlocks } = extractChaptersAndVersesFromDoc(doc, tentativeChap);
+        const { chapterGroups, detectedBookIndex, plainBlocks, isOutline } = extractChaptersAndVersesFromDoc(doc, tentativeChap, pageTitle);
 
         // Se i versetti contengono l'ID esplicito vBBCCCVVV, quel libro ha priorita assoluta
         if (detectedBookIndex !== null && ITALIAN_BIBLE_BOOKS[detectedBookIndex]) {
@@ -3365,9 +3409,8 @@
             if (!chapNum || chapNum < 1 || chapNum > 150) {
               chapNum = existingChapters.length + 1;
             }
-            const already = existingChapters.find(ch => ch.num === chapNum);
+            const already = existingChapters.find(ch => ch.num === chapNum && !ch.isOutline);
             if (already) {
-              // Unisce eventuali versetti dello stesso capitolo distribuiti su 2 file consecutivi
               grp.verses.forEach(v => {
                 if (!already.verses.some(ev => ev.num === v.num)) already.verses.push(v);
               });
@@ -3380,6 +3423,20 @@
                 verses: grp.verses
               });
             }
+          });
+        } else if (isOutline && currentBookInfo && plainBlocks.length > 0) {
+          // Salva lo schema/sommario del libro come voce separata (non come Capitolo 1!)
+          const bkId = 'bk_' + currentBookInfo.index;
+          if (!bookBuckets[bkId]) {
+            bookBuckets[bkId] = { id: bkId, order: currentBookInfo.index, name: currentBookInfo.name, isExtra: false, chapters: [] };
+          }
+          bookBuckets[bkId].chapters.push({
+            id: uid('out'),
+            num: 0,
+            isOutline: true,
+            title: `Sommario di ${currentBookInfo.name}`,
+            verses: [],
+            plainBlocks
           });
         } else if (plainBlocks.length > 0) {
           const extraItem = {
@@ -3402,7 +3459,7 @@
       let totalChapters = 0;
       canonicalBooks.forEach(bk => {
         bk.chapters.sort((a, b) => a.num - b.num);
-        totalChapters += bk.chapters.length;
+        totalChapters += bk.chapters.filter(c => !c.isOutline).length;
         booksList.push(bk);
       });
       if (appendixPages.length > 0) {
@@ -3415,10 +3472,38 @@
         return;
       }
 
-      bibleArchive = { version: BIBLE_CACHE_VERSION, books: booksList };
+      bibleArchive = { version: BIBLE_CACHE_VERSION, books: booksList, footnotes: footnoteMap };
       await dbPut('meta', { key: 'bibleArchiveCache', value: bibleArchive });
       populateBibleSelectors();
       showToast(`Bibbia EPUB pronta: ${canonicalBooks.length} libri (${totalChapters} capitoli)`);
+    }
+
+    function openBibleVerseFootnotes(bookName, chapNum, verseNum) {
+      if (!bibleArchive) return;
+      const bk = bibleArchive.books.find(b => b.id === currentBibleBookId);
+      const ch = bk?.chapters.find(c => c.id === currentBibleChapterId);
+      const verse = ch?.verses?.find(v => v.num === verseNum);
+      const fnMap = bibleArchive.footnotes || {};
+      const items = (verse?.footnotes || [])
+        .map(fn => ({
+          marker: fn.marker || '*',
+          text: fnMap[fn.key] || fnMap[fn.frag] || ''
+        }))
+        .filter(x => x.text);
+
+      if (items.length === 0) {
+        return showToast('Nessuna nota extra trovata per questo versetto');
+      }
+      openModal(`📌 Note extra — ${bookName} ${chapNum}:${verseNum}`, `
+        <div class="space-y-2.5">
+          ${items.map(it => `
+            <div class="p-3 rounded-2xl bg-[#FAF5F8] border border-[#E8D5DD] text-xs sm:text-sm text-[#2A1622] leading-relaxed">
+              <span class="font-bold text-[#6B274F] mr-1">${escapeHtml(it.marker)}</span>
+              <span>${escapeHtml(it.text)}</span>
+            </div>
+          `).join('')}
+        </div>
+      `);
     }
 
     function populateBibleSelectors() {
@@ -3440,11 +3525,12 @@
       state.biblePrefs.lastBook = bk.id;
 
       const cSel = document.getElementById('bible-chapter-select');
-      cSel.innerHTML = bk.chapters.map((ch, idx) =>
-        `<option value="${ch.id}">${bk.isExtra ? escapeHtml(ch.title) : `Cap. ${ch.num} di ${bk.chapters.length}`}</option>`
+      const realChapCount = bk.chapters.filter(c => !c.isOutline).length;
+      cSel.innerHTML = bk.chapters.map((ch) =>
+        `<option value="${ch.id}">${(bk.isExtra || ch.isOutline) ? escapeHtml(ch.title) : `Cap. ${ch.num} di ${realChapCount}`}</option>`
       ).join('');
 
-      const chObj = bk.chapters.find(c => c.id === preferredChapterId) || bk.chapters[0];
+      const chObj = bk.chapters.find(c => c.id === preferredChapterId) || bk.chapters.find(c => !c.isOutline) || bk.chapters[0];
       if (chObj) {
         cSel.value = chObj.id;
         onBibleChapterChange(chObj.id);
@@ -3465,21 +3551,26 @@
       reader.style.fontSize = (state.biblePrefs.fontSize || 15) + 'px';
 
       if (ch.verses && ch.verses.length > 0) {
+        const fnMap = bibleArchive.footnotes || {};
         vSel.disabled = false;
         vSel.innerHTML = ch.verses.map(v => `<option value="${v.num}">v. ${v.num}</option>`).join('');
         reader.innerHTML = `
           <h4 class="font-serif-title font-bold text-lg text-[#4E1A39] mb-2">${escapeHtml(bk.name)} ${ch.num}</h4>
           <div class="space-y-1.5">
-            ${ch.verses.map(v => `
+            ${ch.verses.map(v => {
+              const resolvedFnCount = (v.footnotes || []).filter(fn => fnMap[fn.key] || fnMap[fn.frag]).length;
+              return `
               <div id="bv-${v.num}" onclick="toggleVerseActions(this, '${escapeHtml(bk.name)}', ${ch.num}, ${v.num})" class="cursor-pointer rounded-xl px-2 py-1 hover:bg-[#FAF5F8] transition">
                 <span class="font-bold text-[#6B274F] mr-1">${v.num}</span>
                 <span class="bv-text text-[#2A1622]">${escapeHtml(v.text)}</span>
+                ${resolvedFnCount > 0 ? `<button type="button" onclick="event.stopPropagation(); openBibleVerseFootnotes('${escapeHtml(bk.name)}', ${ch.num}, ${v.num})" class="ml-1.5 inline-flex items-center px-1.5 py-0.5 rounded-full bg-[#F3E5EC] hover:bg-[#E7CFE0] text-[#6B274F] text-[11px] font-bold align-middle" title="Leggi nota extra">* Note (${resolvedFnCount})</button>` : ''}
                 <div class="bv-actions hidden mt-1.5 flex items-center gap-1.5 text-xs" onclick="event.stopPropagation()">
                   <button onclick="saveBibleVerseToScriptures('${escapeHtml(bk.name)}', ${ch.num}, ${v.num}, this)" class="px-2.5 py-1 rounded-full bg-[#6B274F] text-white font-semibold">⭐ + Scrittura</button>
                   <button onclick="copyBibleVerseToNote('${escapeHtml(bk.name)}', ${ch.num}, ${v.num}, this)" class="px-2.5 py-1 rounded-full bg-[#5A2D6E] text-white font-semibold">📝 + Nota</button>
                 </div>
               </div>
-            `).join('')}
+              `;
+            }).join('')}
           </div>
         `;
       } else {
