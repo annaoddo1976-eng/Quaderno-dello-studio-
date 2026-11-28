@@ -848,7 +848,7 @@
     // ==================== CONSTANTS & DEFAULT STATE ====================
     const DB_NAME = 'QuadernoStudioDB_v2';
     const DB_VERSION = 1;
-    const BIBLE_CACHE_VERSION = 10;
+    const BIBLE_CACHE_VERSION = 11;
 
     const DEFAULT_SESSIONS = [
       { id: 'torre', name: 'La Torre di Guardia', icon: '📄', defaultSurface: 'pdf', jwUrl: 'https://www.jw.org/it/biblioteca-digitale/riviste/', jwLabel: 'Riviste' },
@@ -3057,16 +3057,26 @@
     function extractFootnotesFromDoc(doc, filePath, footnoteMap) {
       if (!doc || !doc.body) return;
       const baseFile = (filePath || '').split('/').pop().toLowerCase();
-      const candidates = doc.body.querySelectorAll('aside[id], [role="doc-footnote"][id], .footnote[id], .groupFootnote [id], div[id^="footnote"], p[id^="footnote"], div[id^="fn"], p[id^="fn"]');
-      candidates.forEach(el => {
-        const id = (el.getAttribute('id') || '').trim();
-        if (!id) return;
+      const saveFn = (id, el) => {
+        if (!id || !el) return;
         const clone = el.cloneNode(true);
         clone.querySelectorAll('a.fn-back, a[epub\\:type="backlink"], .backlink').forEach(x => x.remove());
-        const txt = (clone.textContent || '').replace(/\s+/g, ' ').trim();
+        const txt = (clone.textContent || '').replace(/^\s*[\*\+#]+\s*/, '').replace(/\s+/g, ' ').trim();
         if (!txt) return;
         if (!footnoteMap[id]) footnoteMap[id] = txt;
         if (baseFile) footnoteMap[`${baseFile}#${id}`] = txt;
+      };
+
+      const blockNodes = doc.body.querySelectorAll('aside[id], [role="doc-footnote"][id], .footnote[id], div[id^="footnote"], p[id^="footnote"], div[id^="fn"], p[id^="fn"]');
+      blockNodes.forEach(el => saveFn((el.getAttribute('id') || '').trim(), el));
+
+      // Gestisce anche i file JW.org dove l'id="footnote1" è su <a> o <span> dentro <p>
+      const anchorNodes = doc.body.querySelectorAll('a[id^="footnote"], span[id^="footnote"], a[id^="fn"], span[id^="fn"]');
+      anchorNodes.forEach(a => {
+        const id = (a.getAttribute('id') || '').trim();
+        if (!id || footnoteMap[id]) return;
+        const parent = a.closest('aside, p, li, div');
+        if (parent) saveFn(id, parent);
       });
     }
 
@@ -3337,6 +3347,47 @@
           spinePaths.push(p);
         }
       }
+
+      // 3. Costruisci mappa titoli dall'indice ufficiale (nav.xhtml e toc.ncx)
+      const tocTitleMap = {};
+      if (navPath) {
+        const navEntry = getZipEntrySafe(zip, navPath);
+        if (navEntry) {
+          try {
+            const navBase = navPath.includes('/') ? navPath.slice(0, navPath.lastIndexOf('/') + 1) : '';
+            const navDoc = parseXmlOrHtmlDoc(await navEntry.async('string'));
+            navDoc.querySelectorAll('a[href]').forEach(a => {
+              const label = (a.textContent || '').replace(/\s+/g, ' ').trim();
+              const resolved = resolveEpubPath(navBase, a.getAttribute('href'));
+              if (resolved && label && !tocTitleMap[resolved.toLowerCase()]) {
+                tocTitleMap[resolved.toLowerCase()] = label;
+              }
+            });
+          } catch (_) {}
+        }
+      }
+      if (ncxPath) {
+        const ncxEntry = getZipEntrySafe(zip, ncxPath);
+        if (ncxEntry) {
+          try {
+            const ncxBase = ncxPath.includes('/') ? ncxPath.slice(0, ncxPath.lastIndexOf('/') + 1) : '';
+            const ncxDoc = new DOMParser().parseFromString(await ncxEntry.async('string'), 'application/xml');
+            const navPoints = ncxDoc.getElementsByTagName('navPoint');
+            for (let i = 0; i < navPoints.length; i++) {
+              const np = navPoints[i];
+              const lblEl = np.getElementsByTagName('text')[0];
+              const cntEl = np.getElementsByTagName('content')[0];
+              const label = lblEl ? (lblEl.textContent || '').replace(/\s+/g, ' ').trim() : '';
+              const src = cntEl ? cntEl.getAttribute('src') : '';
+              const resolved = resolveEpubPath(ncxBase, src);
+              if (resolved && label && !tocTitleMap[resolved.toLowerCase()]) {
+                tocTitleMap[resolved.toLowerCase()] = label;
+              }
+            }
+          } catch (_) {}
+        }
+      }
+
       // 4. Scansiona tutti i file dello spine in ordine di lettura (raccogliendo anche le note extra dagli *-extracted.xhtml)
       const bookBuckets = {};
       const footnoteMap = {};
@@ -3344,6 +3395,21 @@
       const appendixPages = [];
       let seenAnyBibleBook = false;
       let currentBookInfo = null;
+
+      // Raccoglie eventuali file di note *-extracted.xhtml presenti nel manifest ma fuori dallo spine
+      const manifestValues = Object.values(manifestMap);
+      for (let m = 0; m < manifestValues.length; m++) {
+        const mp = manifestValues[m];
+        if (/-extracted\.xhtml$/i.test(mp) && !spineSeen.has(mp)) {
+          const mf = getZipEntrySafe(zip, mp);
+          if (mf) {
+            try {
+              const mDoc = parseXmlOrHtmlDoc(await mf.async('string'));
+              extractFootnotesFromDoc(mDoc, mp, footnoteMap);
+            } catch (_) {}
+          }
+        }
+      }
 
       for (let i = 0; i < spinePaths.length; i++) {
         if (i % 15 === 0) {
