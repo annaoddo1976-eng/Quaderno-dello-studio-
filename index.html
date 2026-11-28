@@ -848,7 +848,7 @@
     // ==================== CONSTANTS & DEFAULT STATE ====================
     const DB_NAME = 'QuadernoStudioDB_v2';
     const DB_VERSION = 1;
-    const BIBLE_CACHE_VERSION = 11;
+    const BIBLE_CACHE_VERSION = 12;
 
     const DEFAULT_SESSIONS = [
       { id: 'torre', name: 'La Torre di Guardia', icon: '📄', defaultSurface: 'pdf', jwUrl: 'https://www.jw.org/it/biblioteca-digitale/riviste/', jwLabel: 'Riviste' },
@@ -2890,18 +2890,79 @@
     }
 
     function normalizeItalianBookMatch(text) {
-      const clean = (text || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
+      const clean = (text || '')
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        // Converte ordinali come "1ª", "1°", "1a", "1o", "2ª", "3ª" in "1 ", "2 ", "3 "
+        .replace(/(?:^|[^a-z0-9])([1-3])\s*[ªº°ao]\b/g, ' $1 ')
+        .replace(/[^a-z0-9\s]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
       if (!clean) return null;
 
       const aliases = [
         { index: 5, norm: 'giosue' },
+        { index: 8, norm: 'primo libro di samuele' },
+        { index: 8, norm: 'primo samuele' },
+        { index: 8, norm: 'i samuele' },
+        { index: 9, norm: 'secondo libro di samuele' },
+        { index: 9, norm: 'secondo samuele' },
+        { index: 9, norm: 'ii samuele' },
+        { index: 10, norm: 'primo libro dei re' },
+        { index: 10, norm: 'primo re' },
+        { index: 10, norm: 'i re' },
+        { index: 11, norm: 'secondo libro dei re' },
+        { index: 11, norm: 'secondo re' },
+        { index: 11, norm: 'ii re' },
+        { index: 12, norm: 'primo libro delle cronache' },
+        { index: 12, norm: 'primo cronache' },
+        { index: 12, norm: 'i cronache' },
+        { index: 13, norm: 'secondo libro delle cronache' },
+        { index: 13, norm: 'secondo cronache' },
+        { index: 13, norm: 'ii cronache' },
         { index: 18, norm: 'salmo' },
         { index: 20, norm: 'qoelet' },
         { index: 21, norm: 'cantico di salomone' },
         { index: 30, norm: 'obadia' },
         { index: 33, norm: 'nahum' },
+        { index: 43, norm: 'atti degli apostoli' },
+        { index: 45, norm: 'prima lettera ai corinti' },
+        { index: 45, norm: 'prima ai corinti' },
         { index: 45, norm: '1 corinzi' },
+        { index: 45, norm: 'i corinti' },
+        { index: 46, norm: 'seconda lettera ai corinti' },
+        { index: 46, norm: 'seconda ai corinti' },
         { index: 46, norm: '2 corinzi' },
+        { index: 46, norm: 'ii corinti' },
+        { index: 51, norm: 'prima lettera ai tessalonicesi' },
+        { index: 51, norm: 'prima ai tessalonicesi' },
+        { index: 51, norm: 'i tessalonicesi' },
+        { index: 52, norm: 'seconda lettera ai tessalonicesi' },
+        { index: 52, norm: 'seconda ai tessalonicesi' },
+        { index: 52, norm: 'ii tessalonicesi' },
+        { index: 53, norm: 'prima lettera a timoteo' },
+        { index: 53, norm: 'prima a timoteo' },
+        { index: 53, norm: 'i timoteo' },
+        { index: 54, norm: 'seconda lettera a timoteo' },
+        { index: 54, norm: 'seconda a timoteo' },
+        { index: 54, norm: 'ii timoteo' },
+        { index: 59, norm: 'prima lettera di pietro' },
+        { index: 59, norm: 'prima di pietro' },
+        { index: 59, norm: 'i pietro' },
+        { index: 60, norm: 'seconda lettera di pietro' },
+        { index: 60, norm: 'seconda di pietro' },
+        { index: 60, norm: 'ii pietro' },
+        { index: 61, norm: 'prima lettera di giovanni' },
+        { index: 61, norm: 'prima di giovanni' },
+        { index: 61, norm: 'i giovanni' },
+        { index: 62, norm: 'seconda lettera di giovanni' },
+        { index: 62, norm: 'seconda di giovanni' },
+        { index: 62, norm: 'ii giovanni' },
+        { index: 63, norm: 'terza lettera di giovanni' },
+        { index: 63, norm: 'terza di giovanni' },
+        { index: 63, norm: 'iii giovanni' },
+        { index: 65, norm: 'rivelazione a giovanni' },
         { index: 65, norm: 'apocalisse' }
       ];
 
@@ -2913,7 +2974,7 @@
       aliases.forEach(a => {
         candidates.push({ index: a.index, name: ITALIAN_BIBLE_BOOKS[a.index], norm: a.norm });
       });
-      // Ordina dal nome piu lungo al piu corto cosi "1 Giovanni", "2 Corinti", "2 Samuele" hanno priorita su "Giovanni", ecc.
+      // Ordina dal nome piu lungo al piu corto cosi "1 Giovanni", "2 Corinti", "Prima lettera di Giovanni" hanno priorita su "Giovanni"
       candidates.sort((a, b) => b.norm.length - a.norm.length);
 
       for (let i = 0; i < candidates.length; i++) {
@@ -2921,7 +2982,7 @@
         const escaped = c.norm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
         const re = new RegExp(`(?:^|\\s)${escaped}(?:\\s|$)`);
         if (re.test(clean)) {
-          return { index: c.index, name: c.name, norm: c.norm };
+          return { index: c.index, name: c.name, norm: ITALIAN_BIBLE_BOOKS[c.index].toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, ''), matchedNorm: c.norm };
         }
       }
       return null;
@@ -2929,7 +2990,8 @@
 
     function isExplicitExtraSectionTitle(title) {
       const clean = (title || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-      return /\b(introduzione|prefazione|appendic|glossario|indice|tavola|mappa|mappe|panoramica|contenuto|guida allo studio|domande bibliche)\b/.test(clean);
+      // Non include "contenuto" o "sommario" perche' ogni libro biblico ha la propria pagina Contenuto prima del Cap. 1
+      return /\b(prefazione|appendic|glossario|indice delle parole|tavola|mappa|mappe|guida allo studio|domande bibliche|introduzione alla parola di dio)\b/.test(clean);
     }
 
     function resolveEpubPath(baseDir, rawHref) {
@@ -2991,11 +3053,21 @@
       }
 
       if (pageTitle) {
-        let rest = pageTitle.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
-        if (bookInfo && bookInfo.norm) {
-          const escaped = bookInfo.norm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        let rest = pageTitle
+          .toLowerCase()
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '')
+          .replace(/(?:^|[^a-z0-9])([1-3])\s*[ªº°ao]\b/g, ' $1 ')
+          .replace(/[^a-z0-9\s]/g, ' ')
+          .replace(/\s+/g, ' ')
+          .trim();
+        const normsToStrip = [];
+        if (bookInfo && bookInfo.matchedNorm) normsToStrip.push(bookInfo.matchedNorm);
+        if (bookInfo && bookInfo.norm && !normsToStrip.includes(bookInfo.norm)) normsToStrip.push(bookInfo.norm);
+        normsToStrip.forEach(nm => {
+          const escaped = nm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
           rest = rest.replace(new RegExp(`(?:^|\\s)${escaped}(?:\\s|$)`), ' ').trim();
-        }
+        });
         const mTitle = rest.match(/\b(\d{1,3})\b/);
         if (mTitle) {
           const n = parseInt(mTitle[1], 10);
@@ -3035,8 +3107,8 @@
     function isBookOutlineDoc(doc, pageTitle) {
       if (!doc || !doc.body) return false;
       const body = doc.body;
-      // Se contiene veri marcatori di versetto biblico non e' un sommario
-      const hasRealVerseId = !!body.querySelector('[id^="chapter"][id*="_verse"], [id^="verse"], .vl, .v');
+      // Se contiene veri marcatori di versetto biblico o capilettera capitolo non e' solo un sommario
+      const hasRealVerseId = !!body.querySelector('[id^="chapter"][id*="_verse"], [id^="verse"], .vl, .v, .w_ch');
       if (hasRealVerseId) return false;
       const idNodes = body.querySelectorAll('[id]');
       for (let i = 0; i < idNodes.length; i++) {
@@ -3082,22 +3154,26 @@
 
     function extractChaptersAndVersesFromDoc(doc, initialChapNum, pageTitle = '') {
       const body = doc.body || doc.documentElement;
-      if (!body) return { chapterGroups: [], detectedBookIndex: null, plainBlocks: [], isOutline: false };
+      if (!body) return { chapterGroups: [], detectedBookIndex: null, plainBlocks: [], outlineBlocks: [], isOutline: false };
 
-      const outlineFlag = isBookOutlineDoc(doc, pageTitle);
       const clone = body.cloneNode(true);
       clone.querySelectorAll('script, style, nav, aside, .groupFootnote, .footnotes, .pageNum, [role="doc-footnote"]').forEach(el => el.remove());
+
+      // Estrae eventuali blocchi .outline / .bookOutline separatamente senza scartare i versetti del Capitolo 1 nello stesso file
+      const outlineBlocks = [];
+      clone.querySelectorAll('.outline, .bookOutline, [class*="bookOutline"]').forEach(el => {
+        el.querySelectorAll('h1, h2, h3, h4, p, li').forEach(sub => {
+          const t = sub.textContent.replace(/\s+/g, ' ').trim();
+          if (t && t.length > 1) outlineBlocks.push(t);
+        });
+        el.remove();
+      });
 
       const plainBlocks = [];
       clone.querySelectorAll('h1, h2, h3, h4, p, li').forEach(el => {
         const t = el.textContent.replace(/\s+/g, ' ').trim();
         if (t && t.length > 1) plainBlocks.push(t);
       });
-
-      // Le pagine di Sommario/Contenuto del libro non devono mai essere trattate come versetti del Cap. 1
-      if (outlineFlag) {
-        return { chapterGroups: [], detectedBookIndex: null, plainBlocks, isOutline: true };
-      }
 
       const chapterMap = new Map();
       let activeChap = initialChapNum || 1;
@@ -3280,7 +3356,10 @@
         .filter(g => g.verses.length > 0)
         .sort((a, b) => a.num - b.num);
 
-      return { chapterGroups, detectedBookIndex, plainBlocks, isOutline: false };
+      const isOutline = chapterGroups.length === 0 && (outlineBlocks.length > 0 || isBookOutlineDoc(doc, pageTitle));
+      const finalPlainBlocks = (isOutline && outlineBlocks.length > 0 && plainBlocks.length === 0) ? outlineBlocks : plainBlocks;
+
+      return { chapterGroups, detectedBookIndex, plainBlocks: finalPlainBlocks, outlineBlocks, isOutline };
     }
 
     async function indexAndLoadBibleBuffer(buffer) {
@@ -3290,79 +3369,123 @@
 
       const zip = await JSZip.loadAsync(buffer);
 
-      // 1. Individua content.opf tramite META-INF/container.xml (standard EPUB) o ricerca diretta
+      // 1. Individua il file content.opf da META-INF/container.xml (con fallback ricerca *.opf)
       let opfPath = '';
       const containerEntry = getZipEntrySafe(zip, 'META-INF/container.xml');
       if (containerEntry) {
         try {
-          const cXml = await containerEntry.async('string');
-          const cDoc = new DOMParser().parseFromString(cXml, 'application/xml');
-          const rf = cDoc.getElementsByTagName('rootfile')[0];
-          if (rf && rf.getAttribute('full-path')) {
-            opfPath = rf.getAttribute('full-path').trim();
-          }
+          const contXml = new DOMParser().parseFromString(await containerEntry.async('string'), 'application/xml');
+          const rf = contXml.querySelector('rootfile[full-path]') || contXml.getElementsByTagName('rootfile')[0];
+          if (rf) opfPath = resolveEpubPath('', rf.getAttribute('full-path'));
         } catch (_) {}
       }
-      if (!opfPath || !getZipEntrySafe(zip, opfPath)) {
-        opfPath = Object.keys(zip.files).find(p => p.toLowerCase().endsWith('.opf')) || '';
+      if (!opfPath) {
+        opfPath = Object.keys(zip.files).find(k => /\.opf$/i.test(k)) || '';
       }
-      const opfEntry = getZipEntrySafe(zip, opfPath);
-      if (!opfEntry) {
-        loadBar.classList.add('hidden');
-        return showToast('File EPUB non riconosciuto (manca content.opf)');
-      }
+      const opfBaseDir = opfPath.includes('/') ? opfPath.slice(0, opfPath.lastIndexOf('/') + 1) : '';
 
-      const opfBase = opfPath.includes('/') ? opfPath.slice(0, opfPath.lastIndexOf('/') + 1) : '';
-      const opfText = await opfEntry.async('string');
-      const opfDoc = new DOMParser().parseFromString(opfText, 'application/xml');
-
-      // 2. Leggi manifest e spine in modo indipendente dai namespace XML
+      // 2. Leggi manifest, spine, nav.xhtml e toc.ncx dal content.opf
       const manifestMap = {};
-      let ncxPath = '';
-      let navPath = '';
-      const itemNodes = opfDoc.getElementsByTagName('item');
-      for (let i = 0; i < itemNodes.length; i++) {
-        const it = itemNodes[i];
-        const id = it.getAttribute('id') || '';
-        const href = it.getAttribute('href') || '';
-        const mt = (it.getAttribute('media-type') || '').toLowerCase();
-        const props = (it.getAttribute('properties') || '').toLowerCase();
-        if (!id || !href) continue;
-        const resolved = resolveEpubPath(opfBase, href);
-        if (props.includes('nav')) navPath = resolved;
-        if (mt.includes('dtbncx') || href.toLowerCase().endsWith('.ncx')) ncxPath = resolved;
-        if (mt.includes('xhtml') || mt.includes('html') || /\.(xhtml|html|htm)$/i.test(href)) {
-          manifestMap[id] = resolved;
-        }
-      }
-
       const spinePaths = [];
       const spineSeen = new Set();
-      const refNodes = opfDoc.getElementsByTagName('itemref');
-      for (let i = 0; i < refNodes.length; i++) {
-        const idref = refNodes[i].getAttribute('idref');
-        const p = manifestMap[idref];
-        if (p && !spineSeen.has(p)) {
-          spineSeen.add(p);
-          spinePaths.push(p);
+      let navPath = '';
+      let ncxPath = '';
+
+      if (opfPath) {
+        const opfEntry = getZipEntrySafe(zip, opfPath);
+        if (opfEntry) {
+          try {
+            const opfDoc = new DOMParser().parseFromString(await opfEntry.async('string'), 'application/xml');
+            const items = Array.from(opfDoc.getElementsByTagName('item'));
+            items.forEach(it => {
+              const id = it.getAttribute('id') || '';
+              const href = it.getAttribute('href') || '';
+              const props = (it.getAttribute('properties') || '').toLowerCase();
+              const mtype = (it.getAttribute('media-type') || '').toLowerCase();
+              if (!href) return;
+              const resolved = resolveEpubPath(opfBaseDir, href);
+              if (id) manifestMap[id] = resolved;
+              if (props.split(/\s+/).includes('nav')) navPath = resolved;
+              if (mtype === 'application/x-dtbncx+xml' || /\.ncx$/i.test(resolved)) ncxPath = resolved;
+            });
+
+            const itemrefs = Array.from(opfDoc.getElementsByTagName('itemref'));
+            itemrefs.forEach(ref => {
+              const idref = ref.getAttribute('idref') || '';
+              const p = manifestMap[idref];
+              if (p && !spineSeen.has(p)) {
+                spineSeen.add(p);
+                spinePaths.push(p);
+              }
+            });
+          } catch (_) {}
         }
       }
 
-      // 3. Costruisci mappa titoli dall'indice ufficiale (nav.xhtml e toc.ncx)
+      if (!navPath) {
+        navPath = Object.keys(zip.files).find(k => /(^|\/)(nav|toc)\.(xhtml|html)$/i.test(k)) || '';
+      }
+      if (!ncxPath) {
+        ncxPath = Object.keys(zip.files).find(k => /\.ncx$/i.test(k)) || '';
+      }
+      if (spinePaths.length === 0) {
+        Object.keys(zip.files)
+          .filter(k => !zip.files[k].dir && /\.(xhtml|html|htm)$/i.test(k))
+          .sort()
+          .forEach(p => {
+            if (!spineSeen.has(p)) {
+              spineSeen.add(p);
+              spinePaths.push(p);
+            }
+          });
+      }
+
+      // 3. Costruisci mappa titoli e libro padre dall'indice ufficiale (nav.xhtml e toc.ncx) in modo ricorsivo
       const tocTitleMap = {};
+      const tocBookMap = {};
       if (navPath) {
         const navEntry = getZipEntrySafe(zip, navPath);
         if (navEntry) {
           try {
             const navBase = navPath.includes('/') ? navPath.slice(0, navPath.lastIndexOf('/') + 1) : '';
             const navDoc = parseXmlOrHtmlDoc(await navEntry.async('string'));
-            navDoc.querySelectorAll('a[href]').forEach(a => {
-              const label = (a.textContent || '').replace(/\s+/g, ' ').trim();
-              const resolved = resolveEpubPath(navBase, a.getAttribute('href'));
-              if (resolved && label && !tocTitleMap[resolved.toLowerCase()]) {
-                tocTitleMap[resolved.toLowerCase()] = label;
+            const walkNavList = (parentEl, inheritedBook) => {
+              if (!parentEl || !parentEl.children) return;
+              for (let k = 0; k < parentEl.children.length; k++) {
+                const child = parentEl.children[k];
+                const tag = child.tagName ? child.tagName.toLowerCase() : '';
+                if (tag === 'li') {
+                  let directA = null;
+                  for (let c = 0; c < child.children.length; c++) {
+                    if (child.children[c].tagName && child.children[c].tagName.toLowerCase() === 'a') {
+                      directA = child.children[c];
+                      break;
+                    }
+                  }
+                  let currentBook = inheritedBook;
+                  if (directA) {
+                    const label = (directA.textContent || '').replace(/\s+/g, ' ').trim();
+                    const resolved = resolveEpubPath(navBase, directA.getAttribute('href'));
+                    const matched = normalizeItalianBookMatch(label);
+                    if (matched) currentBook = matched;
+                    else if (isExplicitExtraSectionTitle(label)) currentBook = null;
+                    if (resolved) {
+                      const low = resolved.toLowerCase();
+                      if (label && !tocTitleMap[low]) tocTitleMap[low] = label;
+                      if (currentBook && !tocBookMap[low]) tocBookMap[low] = currentBook;
+                    }
+                  }
+                  for (let c = 0; c < child.children.length; c++) {
+                    const subTag = child.children[c].tagName ? child.children[c].tagName.toLowerCase() : '';
+                    if (subTag === 'ol' || subTag === 'ul') walkNavList(child.children[c], currentBook);
+                  }
+                } else if (tag === 'ol' || tag === 'ul' || tag === 'nav') {
+                  walkNavList(child, inheritedBook);
+                }
               }
-            });
+            };
+            const navRoot = navDoc.querySelector('nav[epub\\:type="toc"], nav#toc, nav') || navDoc.body;
+            walkNavList(navRoot, null);
           } catch (_) {}
         }
       }
@@ -3372,16 +3495,44 @@
           try {
             const ncxBase = ncxPath.includes('/') ? ncxPath.slice(0, ncxPath.lastIndexOf('/') + 1) : '';
             const ncxDoc = new DOMParser().parseFromString(await ncxEntry.async('string'), 'application/xml');
-            const navPoints = ncxDoc.getElementsByTagName('navPoint');
-            for (let i = 0; i < navPoints.length; i++) {
-              const np = navPoints[i];
-              const lblEl = np.getElementsByTagName('text')[0];
-              const cntEl = np.getElementsByTagName('content')[0];
-              const label = lblEl ? (lblEl.textContent || '').replace(/\s+/g, ' ').trim() : '';
-              const src = cntEl ? cntEl.getAttribute('src') : '';
+            const walkNavPoint = (npEl, inheritedBook) => {
+              let label = '';
+              let src = '';
+              for (let c = 0; c < npEl.children.length; c++) {
+                const ch = npEl.children[c];
+                const t = ch.localName || ch.tagName.toLowerCase();
+                if (t === 'navLabel') {
+                  const txtEl = ch.getElementsByTagName('text')[0];
+                  if (txtEl) label = (txtEl.textContent || '').replace(/\s+/g, ' ').trim();
+                } else if (t === 'content') {
+                  src = ch.getAttribute('src') || '';
+                }
+              }
+              let currentBook = inheritedBook;
+              const matched = normalizeItalianBookMatch(label);
+              if (matched) currentBook = matched;
+              else if (isExplicitExtraSectionTitle(label)) currentBook = null;
+
               const resolved = resolveEpubPath(ncxBase, src);
-              if (resolved && label && !tocTitleMap[resolved.toLowerCase()]) {
-                tocTitleMap[resolved.toLowerCase()] = label;
+              if (resolved) {
+                const low = resolved.toLowerCase();
+                if (label && !tocTitleMap[low]) tocTitleMap[low] = label;
+                if (currentBook && !tocBookMap[low]) tocBookMap[low] = currentBook;
+              }
+
+              for (let c = 0; c < npEl.children.length; c++) {
+                const ch = npEl.children[c];
+                const t = ch.localName || ch.tagName.toLowerCase();
+                if (t === 'navPoint') walkNavPoint(ch, currentBook);
+              }
+            };
+            const navMap = ncxDoc.getElementsByTagName('navMap')[0];
+            if (navMap) {
+              for (let c = 0; c < navMap.children.length; c++) {
+                const ch = navMap.children[c];
+                if ((ch.localName || ch.tagName.toLowerCase()) === 'navPoint') {
+                  walkNavPoint(ch, null);
+                }
               }
             }
           } catch (_) {}
@@ -3434,23 +3585,25 @@
         }
 
         const tocLabel = tocTitleMap[path.toLowerCase()] || '';
+        const tocBook = tocBookMap[path.toLowerCase()] || null;
         const h1Text = (doc.querySelector('h1')?.textContent || '').replace(/\s+/g, ' ').trim();
+        const h2Text = (doc.querySelector('h2, .contextTtl, header')?.textContent || '').replace(/\s+/g, ' ').trim();
         const titleText = (doc.querySelector('title')?.textContent || '').replace(/\s+/g, ' ').trim();
         const pageTitle = tocLabel || h1Text || titleText || `Pagina ${i + 1}`;
 
         // Riconosci se questa pagina introduce un nuovo libro biblico o una sezione extra (Appendici/Glossario)
-        const matchedFromToc = normalizeItalianBookMatch(tocLabel);
-        const matchedFromHeading = normalizeItalianBookMatch(h1Text) || normalizeItalianBookMatch(titleText);
+        const matchedFromToc = tocBook || normalizeItalianBookMatch(tocLabel);
+        const matchedFromHeading = normalizeItalianBookMatch(h1Text) || normalizeItalianBookMatch(titleText) || normalizeItalianBookMatch(h2Text);
         const matchedBook = matchedFromToc || matchedFromHeading;
 
-        if (!matchedBook && isExplicitExtraSectionTitle(tocLabel || h1Text)) {
+        if (!matchedBook && isExplicitExtraSectionTitle(tocLabel || h1Text || titleText)) {
           currentBookInfo = null;
         } else if (matchedBook) {
           currentBookInfo = matchedBook;
         }
 
         const tentativeChap = detectChapterNumberFromDoc(doc, pageTitle, currentBookInfo, 1);
-        const { chapterGroups, detectedBookIndex, plainBlocks, isOutline } = extractChaptersAndVersesFromDoc(doc, tentativeChap, pageTitle);
+        const { chapterGroups, detectedBookIndex, plainBlocks, outlineBlocks, isOutline } = extractChaptersAndVersesFromDoc(doc, tentativeChap, pageTitle);
 
         // Se i versetti contengono l'ID esplicito vBBCCCVVV, quel libro ha priorita assoluta
         if (detectedBookIndex !== null && ITALIAN_BIBLE_BOOKS[detectedBookIndex]) {
@@ -3470,10 +3623,22 @@
           }
           const existingChapters = bookBuckets[bkId].chapters;
 
+          // Se lo stesso file conteneva sia lo schema del libro sia il Capitolo 1, salva anche il Sommario
+          if (outlineBlocks && outlineBlocks.length > 0 && !existingChapters.some(c => c.isOutline)) {
+            existingChapters.push({
+              id: uid('out'),
+              num: 0,
+              isOutline: true,
+              title: `Sommario di ${currentBookInfo.name}`,
+              verses: [],
+              plainBlocks: outlineBlocks
+            });
+          }
+
           chapterGroups.forEach((grp) => {
             let chapNum = grp.num;
             if (!chapNum || chapNum < 1 || chapNum > 150) {
-              chapNum = existingChapters.length + 1;
+              chapNum = existingChapters.filter(c => !c.isOutline).length + 1;
             }
             const already = existingChapters.find(ch => ch.num === chapNum && !ch.isOutline);
             if (already) {
@@ -3496,14 +3661,16 @@
           if (!bookBuckets[bkId]) {
             bookBuckets[bkId] = { id: bkId, order: currentBookInfo.index, name: currentBookInfo.name, isExtra: false, chapters: [] };
           }
-          bookBuckets[bkId].chapters.push({
-            id: uid('out'),
-            num: 0,
-            isOutline: true,
-            title: `Sommario di ${currentBookInfo.name}`,
-            verses: [],
-            plainBlocks
-          });
+          if (!bookBuckets[bkId].chapters.some(c => c.isOutline)) {
+            bookBuckets[bkId].chapters.push({
+              id: uid('out'),
+              num: 0,
+              isOutline: true,
+              title: `Sommario di ${currentBookInfo.name}`,
+              verses: [],
+              plainBlocks
+            });
+          }
         } else if (plainBlocks.length > 0) {
           const extraItem = {
             id: uid('ex'),
