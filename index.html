@@ -61,6 +61,18 @@
       border-radius: 10px;
       overflow: hidden;
       transition: transform 0.18s ease;
+      user-select: none;
+      -webkit-user-select: none;
+      -webkit-touch-callout: none;
+    }
+    #studio-scroll-area,
+    #studio-scroll-area canvas,
+    #cal-nb-canvas-wrap,
+    #cal-nb-canvas {
+      user-select: none;
+      -webkit-user-select: none;
+      -webkit-touch-callout: none;
+      -webkit-user-drag: none;
     }
     .annot-layer {
       position: absolute;
@@ -69,6 +81,9 @@
       height: 100%;
       touch-action: pan-x pan-y;
       z-index: 5;
+      user-select: none;
+      -webkit-user-select: none;
+      -webkit-touch-callout: none;
     }
     .annot-layer.pen-active {
       touch-action: none;
@@ -1912,8 +1927,11 @@
 
     function toggleSoloPencil() {
       soloPencil = !soloPencil;
+      if (soloPencil && drawTool === 'hand') {
+        drawTool = 'pen';
+      }
       updateToolButtonsUI();
-      showToast(soloPencil ? 'Solo Apple Pencil attivo (puoi appoggiare la mano)' : 'Solo Apple Pencil disattivato');
+      showToast(soloPencil ? 'Solo Apple Pencil attivo: scrivi con Pencil, scorri con le dita' : 'Solo Apple Pencil disattivato');
     }
 
     function updateToolButtonsUI() {
@@ -1957,7 +1975,7 @@
 
       const annotCanvas = document.getElementById('annot-canvas');
       if (annotCanvas) {
-        if (drawTool !== 'hand' && !soloPencil) annotCanvas.classList.add('pen-active');
+        if (drawTool !== 'hand') annotCanvas.classList.add('pen-active');
         else annotCanvas.classList.remove('pen-active');
       }
       renderPdfImagesOverlay();
@@ -1967,8 +1985,11 @@
     function updatePdfTouchAction() {
       const annotC = document.getElementById('annot-canvas');
       if (!annotC) return;
-      if (drawTool === 'hand' || soloPencil) {
+      if (drawTool === 'hand') {
         annotC.style.touchAction = pdfScale <= 1.05 ? 'pan-y' : 'pan-x pan-y';
+      } else if (soloPencil) {
+        // Le dita possono scorrere la pagina; lo stilo viene intercettato con preventDefault() su touchstart
+        annotC.style.touchAction = 'pan-x pan-y';
       } else {
         annotC.style.touchAction = 'none';
       }
@@ -1978,30 +1999,32 @@
       if (!state.currentSessionId) return [];
       const sd = ensureSessionData(state.currentSessionId);
       if (activeSurface === 'pdf') {
-        const key = String(currentPdfPage);
+        const key = String(currentPdfPage || 1);
         if (!Array.isArray(sd.pdfAnnotations[key])) sd.pdfAnnotations[key] = [];
         return sd.pdfAnnotations[key];
       } else {
-        const key = String(currentNbPage);
+        const key = String(currentNbPage || 1);
         if (!Array.isArray(sd.nbStrokes[key])) sd.nbStrokes[key] = [];
         return sd.nbStrokes[key];
       }
     }
 
-    function drawSingleStroke(ctx, stroke, w, h) {
-      if (!stroke || !Array.isArray(stroke.points) || stroke.points.length === 0) return;
-      ctx.save();
-      ctx.lineCap = 'round';
-      ctx.lineJoin = 'round';
+    function getStrokeLineWidth(stroke, canvasWidth) {
       const baseWidth = stroke.tool === 'highlighter'
         ? (stroke.size === 'S' ? 10 : stroke.size === 'L' ? 24 : 16)
         : (stroke.size === 'S' ? 1.4 : stroke.size === 'L' ? 4.2 : 2.5);
-      const scaleFactor = w / 700;
-      ctx.lineWidth = Math.max(1, baseWidth * scaleFactor);
+      const scaleFactor = canvasWidth / 700;
+      if (stroke.tool === 'eraser') return Math.max(10, 18 * scaleFactor);
+      return Math.max(1, baseWidth * scaleFactor);
+    }
 
+    function configureStrokeContext(ctx, stroke, w) {
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.lineWidth = getStrokeLineWidth(stroke, w);
       if (stroke.tool === 'eraser') {
         ctx.globalCompositeOperation = 'destination-out';
-        ctx.lineWidth = Math.max(10, 18 * scaleFactor);
+        ctx.globalAlpha = 1;
         ctx.strokeStyle = 'rgba(0,0,0,1)';
       } else if (stroke.tool === 'highlighter') {
         ctx.globalCompositeOperation = 'multiply';
@@ -2012,16 +2035,34 @@
         ctx.globalAlpha = 1;
         ctx.strokeStyle = stroke.color || '#1A1A2E';
       }
+    }
 
+    function drawSingleStroke(ctx, stroke, w, h) {
+      if (!stroke || !Array.isArray(stroke.points) || stroke.points.length === 0) return;
+      ctx.save();
+      configureStrokeContext(ctx, stroke, w);
+
+      const pts = stroke.points;
       ctx.beginPath();
-      stroke.points.forEach((pt, idx) => {
-        const px = pt.x * w;
-        const py = pt.y * h;
-        if (idx === 0) ctx.moveTo(px, py);
-        else ctx.lineTo(px, py);
-      });
-      if (stroke.points.length === 1) {
-        ctx.lineTo(stroke.points[0].x * w + 0.5, stroke.points[0].y * h + 0.5);
+      if (pts.length === 1) {
+        const px = pts[0].x * w;
+        const py = pts[0].y * h;
+        ctx.moveTo(px, py);
+        ctx.lineTo(px + 0.5, py + 0.5);
+      } else if (pts.length === 2) {
+        ctx.moveTo(pts[0].x * w, pts[0].y * h);
+        ctx.lineTo(pts[1].x * w, pts[1].y * h);
+      } else {
+        ctx.moveTo(pts[0].x * w, pts[0].y * h);
+        for (let i = 1; i < pts.length - 1; i++) {
+          const cx = pts[i].x * w;
+          const cy = pts[i].y * h;
+          const nx = (cx + pts[i + 1].x * w) * 0.5;
+          const ny = (cy + pts[i + 1].y * h) * 0.5;
+          ctx.quadraticCurveTo(cx, cy, nx, ny);
+        }
+        const last = pts[pts.length - 1];
+        ctx.lineTo(last.x * w, last.y * h);
       }
       ctx.stroke();
       ctx.restore();
@@ -2063,40 +2104,167 @@
       if (!annotC) return;
 
       let drawing = false;
+      let activePointerId = null;
       let currentStroke = null;
+      let cachedRect = null;
+      let lastDrawnIdx = 0;
+      let rafId = null;
+      const hlSnapshot = document.createElement('canvas');
+
+      // Impedisce la casella blu di selezione e il menu contestuale di iPadOS Safari
+      const blockNativeSelect = (e) => { e.preventDefault(); };
+      annotC.addEventListener('contextmenu', blockNativeSelect);
+      annotC.addEventListener('selectstart', blockNativeSelect);
+      if (stage) {
+        stage.addEventListener('contextmenu', blockNativeSelect);
+        stage.addEventListener('selectstart', blockNativeSelect);
+      }
+
+      const hasStylusTouch = (touchList) => {
+        if (!touchList) return false;
+        for (let i = 0; i < touchList.length; i++) {
+          if (touchList[i].touchType === 'stylus') return true;
+        }
+        return false;
+      };
+
+      // Blocca scroll/selezione Safari quando si usa Apple Pencil (o quando si disegna senza Solo Pencil)
+      annotC.addEventListener('touchstart', (e) => {
+        if (state.meetingMode || drawTool === 'hand') return;
+        const isStylus = hasStylusTouch(e.changedTouches) || hasStylusTouch(e.touches);
+        if (isStylus || !soloPencil) {
+          e.preventDefault();
+          try { window.getSelection && window.getSelection().removeAllRanges(); } catch (_) {}
+        }
+      }, { passive: false });
+
+      annotC.addEventListener('touchmove', (e) => {
+        if (state.meetingMode || drawTool === 'hand') return;
+        const isStylus = hasStylusTouch(e.changedTouches) || hasStylusTouch(e.touches);
+        if (drawing || isStylus || !soloPencil) {
+          e.preventDefault();
+        }
+      }, { passive: false });
+
+      const flushIncrementalDraw = () => {
+        rafId = null;
+        if (!currentStroke || !annotC.width || !annotC.height) return;
+        const ctx = annotC.getContext('2d');
+        const w = annotC.width;
+        const h = annotC.height;
+        const pts = currentStroke.points;
+
+        if (currentStroke.tool === 'highlighter') {
+          ctx.clearRect(0, 0, w, h);
+          if (hlSnapshot.width === w && hlSnapshot.height === h) {
+            ctx.drawImage(hlSnapshot, 0, 0);
+          }
+          drawSingleStroke(ctx, currentStroke, w, h);
+          lastDrawnIdx = pts.length - 1;
+          return;
+        }
+
+        if (lastDrawnIdx >= pts.length - 1) return;
+        ctx.save();
+        configureStrokeContext(ctx, currentStroke, w);
+        ctx.beginPath();
+        const startIdx = Math.max(1, lastDrawnIdx);
+        if (startIdx === 1) {
+          ctx.moveTo(pts[0].x * w, pts[0].y * h);
+        } else {
+          const prevMidX = (pts[startIdx - 1].x + pts[startIdx].x) * 0.5 * w;
+          const prevMidY = (pts[startIdx - 1].y + pts[startIdx].y) * 0.5 * h;
+          ctx.moveTo(prevMidX, prevMidY);
+        }
+        for (let i = startIdx; i < pts.length - 1; i++) {
+          const cx = pts[i].x * w;
+          const cy = pts[i].y * h;
+          const nx = (cx + pts[i + 1].x * w) * 0.5;
+          const ny = (cy + pts[i + 1].y * h) * 0.5;
+          ctx.quadraticCurveTo(cx, cy, nx, ny);
+        }
+        const last = pts[pts.length - 1];
+        const prev = pts[pts.length - 2];
+        ctx.quadraticCurveTo(prev.x * w, prev.y * h, last.x * w, last.y * h);
+        ctx.stroke();
+        ctx.restore();
+        lastDrawnIdx = pts.length - 1;
+      };
 
       annotC.addEventListener('pointerdown', (e) => {
         if (state.meetingMode || drawTool === 'hand') return;
-        if (soloPencil && e.pointerType !== 'pen') return;
+        // Con Solo Apple Pencil attivo, ignora completamente dita e palmo (pointerType === 'touch')
+        if (soloPencil && e.pointerType === 'touch') return;
+        // Se c'è già un tratto attivo con la penna, ignora tocchi secondari (es. palmo)
+        if (drawing && activePointerId !== null && e.pointerId !== activePointerId) return;
+
         e.preventDefault();
+        try { window.getSelection && window.getSelection().removeAllRanges(); } catch (_) {}
+
         drawing = true;
-        annotC.setPointerCapture(e.pointerId);
-        const rect = annotC.getBoundingClientRect();
-        const pt = { x: (e.clientX - rect.left) / rect.width, y: (e.clientY - rect.top) / rect.height };
+        activePointerId = e.pointerId;
+        try { annotC.setPointerCapture(e.pointerId); } catch (_) {}
+
+        cachedRect = annotC.getBoundingClientRect();
+        if (!cachedRect.width || !cachedRect.height) return;
+
+        const pt = {
+          x: Math.max(0, Math.min(1, (e.clientX - cachedRect.left) / cachedRect.width)),
+          y: Math.max(0, Math.min(1, (e.clientY - cachedRect.top) / cachedRect.height))
+        };
+
+        if (drawTool === 'highlighter') {
+          hlSnapshot.width = annotC.width;
+          hlSnapshot.height = annotC.height;
+          hlSnapshot.getContext('2d').drawImage(annotC, 0, 0);
+        }
+
         currentStroke = { tool: drawTool, color: drawColor, size: drawSize, points: [pt] };
+        lastDrawnIdx = 0;
         getCurrentStrokesArray().push(currentStroke);
         redoStack = [];
-        redrawAnnotations();
+
+        // Disegna subito il punto iniziale per reattività immediata
+        const ctx = annotC.getContext('2d');
+        drawSingleStroke(ctx, currentStroke, annotC.width, annotC.height);
       });
 
       annotC.addEventListener('pointermove', (e) => {
-        if (!drawing || !currentStroke) return;
+        if (!drawing || !currentStroke || e.pointerId !== activePointerId) return;
         e.preventDefault();
-        const rect = annotC.getBoundingClientRect();
+        const rect = cachedRect || annotC.getBoundingClientRect();
+        if (!rect.width || !rect.height) return;
+
         const events = e.getCoalescedEvents ? e.getCoalescedEvents() : [e];
-        events.forEach(ev => {
-          currentStroke.points.push({
-            x: Math.max(0, Math.min(1, (ev.clientX - rect.left) / rect.width)),
-            y: Math.max(0, Math.min(1, (ev.clientY - rect.top) / rect.height))
-          });
-        });
-        redrawAnnotations();
+        const pts = currentStroke.points;
+        for (let i = 0; i < events.length; i++) {
+          const ev = events[i];
+          const nx = Math.max(0, Math.min(1, (ev.clientX - rect.left) / rect.width));
+          const ny = Math.max(0, Math.min(1, (ev.clientY - rect.top) / rect.height));
+          const lastPt = pts[pts.length - 1];
+          const dx = nx - lastPt.x;
+          const dy = ny - lastPt.y;
+          if ((dx * dx + dy * dy) >= 0.0000004) {
+            pts.push({ x: nx, y: ny });
+          }
+        }
+        if (!rafId) {
+          rafId = requestAnimationFrame(flushIncrementalDraw);
+        }
       });
 
-      const endDraw = () => {
+      const endDraw = (e) => {
         if (!drawing) return;
+        if (e && activePointerId !== null && e.pointerId !== activePointerId) return;
+        if (rafId) {
+          cancelAnimationFrame(rafId);
+          rafId = null;
+        }
+        flushIncrementalDraw();
         drawing = false;
+        activePointerId = null;
         currentStroke = null;
+        cachedRect = null;
         scheduleSave();
       };
       annotC.addEventListener('pointerup', endDraw);
@@ -2113,6 +2281,7 @@
         if (e.target && e.target.closest('.pdf-img-item')) return false;
         if (drawTool !== 'hand' && !soloPencil) return false;
         if (e.touches && e.touches.length > 1) return false;
+        if (hasStylusTouch(e.touches) || hasStylusTouch(e.changedTouches)) return false;
         return true;
       };
 
@@ -3485,6 +3654,9 @@
       b.classList.toggle('bg-[#6B274F]', calNbSoloPencil);
       b.classList.toggle('text-white', calNbSoloPencil);
       b.classList.toggle('bg-white', !calNbSoloPencil);
+      const c = document.getElementById('cal-nb-canvas');
+      if (c) c.style.touchAction = calNbSoloPencil ? 'pan-y' : 'none';
+      showToast(calNbSoloPencil ? 'Obiettivi: Solo Apple Pencil attivo' : 'Obiettivi: Solo Apple Pencil disattivato');
     }
 
     function changeCalNbPage(delta) {
@@ -3548,33 +3720,100 @@
       const c = document.getElementById('cal-nb-canvas');
       if (!c) return;
       let drawing = false;
+      let activePid = null;
       let curStroke = null;
+      let cachedRect = null;
+      let lastIdx = 0;
+      let rafId = null;
+
+      c.addEventListener('contextmenu', (e) => e.preventDefault());
+      c.addEventListener('selectstart', (e) => e.preventDefault());
+
+      const hasStylus = (tl) => tl && Array.from(tl).some(t => t.touchType === 'stylus');
+      c.addEventListener('touchstart', (e) => {
+        if (hasStylus(e.changedTouches) || hasStylus(e.touches) || !calNbSoloPencil) {
+          e.preventDefault();
+          try { window.getSelection && window.getSelection().removeAllRanges(); } catch (_) {}
+        }
+      }, { passive: false });
+      c.addEventListener('touchmove', (e) => {
+        if (drawing || hasStylus(e.touches) || !calNbSoloPencil) e.preventDefault();
+      }, { passive: false });
+
+      const flushCalDraw = () => {
+        rafId = null;
+        if (!curStroke || !c.width || !c.height) return;
+        const pts = curStroke.points;
+        if (curStroke.tool === 'highlighter' || curStroke.tool === 'eraser') {
+          renderCalNotebook();
+          lastIdx = pts.length - 1;
+          return;
+        }
+        if (lastIdx >= pts.length - 1) return;
+        const ctx = c.getContext('2d');
+        ctx.save();
+        configureStrokeContext(ctx, curStroke, c.width);
+        ctx.beginPath();
+        const sIdx = Math.max(1, lastIdx);
+        ctx.moveTo(pts[sIdx - 1].x * c.width, pts[sIdx - 1].y * c.height);
+        for (let i = sIdx; i < pts.length; i++) {
+          ctx.lineTo(pts[i].x * c.width, pts[i].y * c.height);
+        }
+        ctx.stroke();
+        ctx.restore();
+        lastIdx = pts.length - 1;
+      };
 
       c.addEventListener('pointerdown', (e) => {
-        if (calNbSoloPencil && e.pointerType !== 'pen') return;
+        if (calNbSoloPencil && e.pointerType === 'touch') return;
+        if (drawing && activePid !== null && e.pointerId !== activePid) return;
         e.preventDefault();
+        try { window.getSelection && window.getSelection().removeAllRanges(); } catch (_) {}
         drawing = true;
-        c.setPointerCapture(e.pointerId);
+        activePid = e.pointerId;
+        try { c.setPointerCapture(e.pointerId); } catch (_) {}
         const nb = state.calendarNotebook;
         const key = String(nb.currentPage || 1);
         if (!nb.strokes) nb.strokes = {};
         if (!Array.isArray(nb.strokes[key])) nb.strokes[key] = [];
-        const rect = c.getBoundingClientRect();
-        curStroke = { tool: calNbTool, color: calNbColor, size: 'M', points: [{ x: (e.clientX - rect.left) / rect.width, y: (e.clientY - rect.top) / rect.height }] };
+        cachedRect = c.getBoundingClientRect();
+        curStroke = {
+          tool: calNbTool,
+          color: calNbColor,
+          size: 'M',
+          points: [{ x: (e.clientX - cachedRect.left) / cachedRect.width, y: (e.clientY - cachedRect.top) / cachedRect.height }]
+        };
+        lastIdx = 0;
         nb.strokes[key].push(curStroke);
         calNbRedoMap[key] = [];
-        renderCalNotebook();
+        drawSingleStroke(c.getContext('2d'), curStroke, c.width, c.height);
       });
 
       c.addEventListener('pointermove', (e) => {
-        if (!drawing || !curStroke) return;
+        if (!drawing || !curStroke || e.pointerId !== activePid) return;
         e.preventDefault();
-        const rect = c.getBoundingClientRect();
-        curStroke.points.push({ x: (e.clientX - rect.left) / rect.width, y: (e.clientY - rect.top) / rect.height });
-        renderCalNotebook();
+        const rect = cachedRect || c.getBoundingClientRect();
+        const events = e.getCoalescedEvents ? e.getCoalescedEvents() : [e];
+        events.forEach(ev => {
+          curStroke.points.push({
+            x: Math.max(0, Math.min(1, (ev.clientX - rect.left) / rect.width)),
+            y: Math.max(0, Math.min(1, (ev.clientY - rect.top) / rect.height))
+          });
+        });
+        if (!rafId) rafId = requestAnimationFrame(flushCalDraw);
       });
 
-      const stop = () => { if (!drawing) return; drawing = false; curStroke = null; scheduleSave(); };
+      const stop = (e) => {
+        if (!drawing) return;
+        if (e && activePid !== null && e.pointerId !== activePid) return;
+        if (rafId) { cancelAnimationFrame(rafId); rafId = null; }
+        flushCalDraw();
+        drawing = false;
+        activePid = null;
+        curStroke = null;
+        cachedRect = null;
+        scheduleSave();
+      };
       c.addEventListener('pointerup', stop);
       c.addEventListener('pointercancel', stop);
     }
@@ -3785,8 +4024,287 @@
       if (k.includes('broadcast')) return 'broadcasting';
       if (k.includes('dimostr') || k.includes('efficac')) return 'dimostrazioni';
       if (k.includes('assembl') || k.includes('congress')) return 'assemblee';
-      if (k.includes('personal')) return 'studio-personale';
+      if (k.includes('personal') || k.includes('discors')) return 'studio-personale';
       return null;
+    }
+
+    async function importBackupJson(e) {
+      const file = e.target.files[0];
+      e.target.value = '';
+      if (!file) return;
+      try {
+        const text = await file.text();
+        const parsed = JSON.parse(text);
+        const root = parsed.state || parsed.appState || parsed.data || parsed;
+        if (!root || typeof root !== 'object') throw new Error('Struttura JSON non valida');
+
+        const newSessions = JSON.parse(JSON.stringify(state.sessions));
+        const newSessionData = JSON.parse(JSON.stringify(state.sessionData));
+        const newScriptures = [...state.savedScriptures];
+        const newBookmarks = [...state.bookmarks];
+        const newEvents = [...state.calendarEvents];
+        const sessionIdAliasMap = {};
+        let importedNotesCount = 0;
+
+        const ensureTargetSession = (rawKey, fallbackName = '', meta = {}) => {
+          if (rawKey && sessionIdAliasMap[rawKey]) return sessionIdAliasMap[rawKey];
+          const existingExact = rawKey ? newSessions.find(x => x.id === rawKey) : null;
+          if (existingExact) return existingExact.id;
+
+          const matchedDefault = matchDefaultSessionId(rawKey) || matchDefaultSessionId(fallbackName);
+          if (matchedDefault && newSessions.some(x => x.id === matchedDefault)) {
+            if (rawKey) sessionIdAliasMap[rawKey] = matchedDefault;
+            return matchedDefault;
+          }
+
+          const cleanName = (fallbackName || rawKey || 'Sessione importata').trim();
+          const existingByName = newSessions.find(x => (x.name || '').toLowerCase() === cleanName.toLowerCase());
+          if (existingByName) {
+            if (rawKey) sessionIdAliasMap[rawKey] = existingByName.id;
+            return existingByName.id;
+          }
+
+          const createdId = (rawKey && typeof rawKey === 'string' && rawKey.length < 48) ? rawKey : uid('sess');
+          newSessions.push({
+            id: createdId,
+            name: cleanName,
+            icon: meta.icon || '📄',
+            defaultSurface: meta.defaultSurface || 'pdf',
+            jwUrl: meta.jwUrl || 'https://www.jw.org/it/',
+            jwLabel: meta.jwLabel || 'jw.org'
+          });
+          if (rawKey) sessionIdAliasMap[rawKey] = createdId;
+          return createdId;
+        };
+
+        const getTargetSd = (sid) => {
+          if (!newSessionData[sid]) {
+            newSessionData[sid] = {
+              surface: null,
+              pdfFileId: null,
+              pdfFileName: '',
+              pdfLastPage: 1,
+              pdfAnnotations: {},
+              pdfImages: {},
+              nbPages: 1,
+              nbLastPage: 1,
+              nbStrokes: {},
+              notes: [],
+              videoFileId: null,
+              videoFileName: '',
+              floatPdfFileId: null,
+              floatPdfFileName: ''
+            };
+          }
+          if (!Array.isArray(newSessionData[sid].notes)) newSessionData[sid].notes = [];
+          return newSessionData[sid];
+        };
+
+        const addNormalizedNote = (sid, rawNote, idx) => {
+          if (!rawNote) return;
+          const sd = getTargetSd(sid);
+          let title = '';
+          let body = '';
+          let fontSize = 14;
+          let bold = false;
+          let pdfPage = null;
+          let images = [];
+          let noteId = uid('note');
+
+          if (typeof rawNote === 'string') {
+            body = stripHtmlToPlain(rawNote);
+            title = 'Nota ' + (sd.notes.length + 1);
+          } else if (typeof rawNote === 'object') {
+            noteId = rawNote.id || uid('note');
+            title = stripHtmlToPlain(rawNote.title || rawNote.name || rawNote.heading || rawNote.question || ('Nota ' + (idx + 1)));
+            const parts = [];
+            if (rawNote.question && rawNote.question !== title) parts.push(stripHtmlToPlain(rawNote.question));
+            const mainText = rawNote.text ?? rawNote.html ?? rawNote.content ?? rawNote.body ?? rawNote.comment ?? rawNote.answer ?? rawNote.note ?? rawNote.value ?? '';
+            if (mainText) parts.push(stripHtmlToPlain(String(mainText)));
+            body = parts.join('\n').trim();
+            fontSize = Number(rawNote.fontSize) || 14;
+            bold = !!rawNote.bold;
+            const rawPg = rawNote.pdfPage ?? rawNote.page ?? rawNote.pageNum ?? (Array.isArray(rawNote.pages) ? rawNote.pages[0] : null);
+            const parsedPg = parseInt(rawPg, 10);
+            pdfPage = (!isNaN(parsedPg) && parsedPg >= 1) ? parsedPg : null;
+            if (Array.isArray(rawNote.images)) images = rawNote.images.filter(Boolean);
+            else if (rawNote.image) images = [rawNote.image];
+          } else {
+            return;
+          }
+
+          if (!title && !body && images.length === 0) return;
+
+          // Evita duplicati esatti se re-importi lo stesso backup
+          const isDup = sd.notes.some(existing =>
+            (existing.id && existing.id === noteId) ||
+            ((existing.title || '').trim() === (title || '').trim() && (existing.text || '').trim() === (body || '').trim())
+          );
+          if (isDup) return;
+
+          sd.notes.push({
+            id: noteId,
+            title: title || ('Nota ' + (sd.notes.length + 1)),
+            text: body,
+            fontSize,
+            bold,
+            pdfPage,
+            images
+          });
+          importedNotesCount++;
+        };
+
+        const addNormalizedScripture = (sc) => {
+          if (!sc || typeof sc !== 'object') return;
+          const ref = sc.ref || sc.reference || sc.title || '';
+          const txt = stripHtmlToPlain(sc.text || sc.verseText || sc.content || '');
+          if (!ref && !txt) return;
+          if (!newScriptures.some(x => x.ref === ref && x.text === txt)) {
+            newScriptures.push({ id: sc.id || uid('scr'), ref, text: txt, comment: sc.comment || sc.note || '', createdAt: sc.createdAt || Date.now() });
+          }
+        };
+
+        const importContainerData = (sid, obj) => {
+          if (!obj || typeof obj !== 'object') return;
+          const sd = getTargetSd(sid);
+          if (Array.isArray(obj.notes)) obj.notes.forEach((n, i) => addNormalizedNote(sid, n, i));
+          if (Array.isArray(obj.customNotes)) obj.customNotes.forEach((n, i) => addNormalizedNote(sid, n, i));
+          if (Array.isArray(obj.quickNotes)) obj.quickNotes.forEach((n, i) => addNormalizedNote(sid, n, i));
+          if (Array.isArray(obj.paragraphs)) obj.paragraphs.forEach((p, i) => addNormalizedNote(sid, p, i));
+          if (Array.isArray(obj.items)) obj.items.forEach((it, i) => addNormalizedNote(sid, it, i));
+          if (Array.isArray(obj.scriptures)) obj.scriptures.forEach(addNormalizedScripture);
+          if (obj.pdfAnnotations && typeof obj.pdfAnnotations === 'object') sd.pdfAnnotations = Object.assign({}, sd.pdfAnnotations, obj.pdfAnnotations);
+          if (obj.pdfImages && typeof obj.pdfImages === 'object') sd.pdfImages = Object.assign({}, sd.pdfImages, obj.pdfImages);
+          if (obj.nbStrokes && typeof obj.nbStrokes === 'object') sd.nbStrokes = Object.assign({}, sd.nbStrokes, obj.nbStrokes);
+          if (obj.strokes && typeof obj.strokes === 'object') sd.nbStrokes = Object.assign({}, sd.nbStrokes, obj.strokes);
+          if (obj.nbPages && Number(obj.nbPages) > 0) sd.nbPages = Math.max(sd.nbPages, Number(obj.nbPages));
+          if (obj.surface) sd.surface = obj.surface;
+        };
+
+        // 1. Import sessions / tabs / sections array
+        const sessionArrays = [root.sessions, root.sections, root.tabs, root.customSessions].filter(Array.isArray);
+        sessionArrays.forEach(arr => {
+          arr.forEach(sObj => {
+            if (!sObj || typeof sObj !== 'object') return;
+            const sid = ensureTargetSession(sObj.id, sObj.name || sObj.title, sObj);
+            importContainerData(sid, sObj);
+          });
+        });
+
+        // 2. Import sessionData map
+        if (root.sessionData && typeof root.sessionData === 'object') {
+          Object.entries(root.sessionData).forEach(([sKey, sData]) => {
+            if (!sData || typeof sData !== 'object') return;
+            const sid = ensureTargetSession(sKey, sData.name || sData.title || sKey);
+            importContainerData(sid, sData);
+          });
+        }
+
+        // 3. Import top-level notes (map by sessionId OR flat array)
+        if (Array.isArray(root.notes)) {
+          root.notes.forEach((n, i) => {
+            const targetSid = ensureTargetSession(n?.sessionId || n?.sectionId || n?.tabId || 'studio-personale', n?.sessionName || 'Studio personale');
+            addNormalizedNote(targetSid, n, i);
+          });
+        } else if (root.notes && typeof root.notes === 'object') {
+          Object.entries(root.notes).forEach(([k, val]) => {
+            const sid = ensureTargetSession(k, k);
+            if (Array.isArray(val)) val.forEach((n, i) => addNormalizedNote(sid, n, i));
+            else if (val && typeof val === 'object') importContainerData(sid, val);
+          });
+        }
+
+        // 4. Import legacy weeks structure (e.g. root.weeks["2026-Wxx"])
+        if (root.weeks && typeof root.weeks === 'object') {
+          Object.values(root.weeks).forEach(weekObj => {
+            if (!weekObj || typeof weekObj !== 'object') return;
+            Object.entries(weekObj).forEach(([secKey, secVal]) => {
+              if (!secVal || typeof secVal !== 'object') return;
+              if (secKey === 'customNotes' || secKey === 'notesBySection') {
+                Object.entries(secVal).forEach(([subKey, arr]) => {
+                  const sid = ensureTargetSession(subKey, subKey);
+                  if (Array.isArray(arr)) arr.forEach((n, i) => addNormalizedNote(sid, n, i));
+                });
+              } else {
+                const sid = ensureTargetSession(secKey, secVal.name || secKey);
+                importContainerData(sid, secVal);
+              }
+            });
+          });
+        }
+
+        if (Array.isArray(root.savedScriptures)) root.savedScriptures.forEach(addNormalizedScripture);
+        if (Array.isArray(root.scriptures)) root.scriptures.forEach(addNormalizedScripture);
+        if (Array.isArray(root.bookmarks)) {
+          root.bookmarks.forEach(bm => { if (bm && !newBookmarks.some(x => x.id === bm.id)) newBookmarks.push(bm); });
+        }
+        if (Array.isArray(root.calendarEvents)) {
+          root.calendarEvents.forEach(ev => { if (ev && !newEvents.some(x => x.id === ev.id)) newEvents.push(ev); });
+        }
+
+        // Riepilogo per sessione delle note trovate
+        const notesBreakdown = newSessions
+          .map(s => ({ name: s.name, count: (newSessionData[s.id]?.notes || []).length }))
+          .filter(x => x.count > 0)
+          .map(x => `<li class="text-xs text-[#765B6B]">${escapeHtml(x.name)}: <b>${x.count}</b></li>`)
+          .join('');
+
+        window.__pendingImportData = {
+          sessions: newSessions,
+          sessionData: newSessionData,
+          savedScriptures: newScriptures,
+          bookmarks: newBookmarks,
+          calendarEvents: newEvents,
+          calendarNotebook: root.calendarNotebook || state.calendarNotebook,
+          homePrefs: root.homePrefs ? Object.assign({}, state.homePrefs, root.homePrefs) : state.homePrefs
+        };
+
+        openModal('Conferma ripristino backup', `
+          <div class="space-y-2 text-xs sm:text-sm">
+            <p>Il file di backup è valido! Ecco i dati pronti per il ripristino:</p>
+            <ul class="list-disc pl-5 space-y-1 text-[#4E1A39] font-medium">
+              <li>Sessioni: <b>${newSessions.length}</b></li>
+              <li>Nuove note ripristinate: <b>${importedNotesCount}</b></li>
+              <li>Scritture salvate: <b>${newScriptures.length}</b></li>
+              <li>Appuntamenti calendario: <b>${newEvents.length}</b></li>
+              <li>Segnalibri: <b>${newBookmarks.length}</b></li>
+            </ul>
+            ${notesBreakdown ? `<div class="pt-1"><div class="text-xs font-bold text-[#4E1A39] mb-1">Note per sessione:</div><ul class="list-disc pl-5 space-y-0.5">${notesBreakdown}</ul></div>` : ''}
+          </div>
+        `, `
+          <button onclick="closeModal()" class="px-4 py-2 rounded-full bg-white border border-[#E8D5DD] text-xs font-semibold">Annulla</button>
+          <button onclick="applyPendingBackupImport()" class="px-4 py-2 rounded-full bg-[#6B274F] text-white text-xs font-semibold">Ripristina ora</button>
+        `);
+      } catch (err) {
+        console.error('Import error:', err);
+        showToast('File di backup non valido o danneggiato');
+      }
+    }
+
+    async function applyPendingBackupImport() {
+      const p = window.__pendingImportData;
+      if (!p) return;
+      state.sessions = p.sessions;
+      state.sessionData = p.sessionData;
+      state.savedScriptures = p.savedScriptures;
+      state.bookmarks = p.bookmarks;
+      state.calendarEvents = p.calendarEvents;
+      state.calendarNotebook = p.calendarNotebook;
+      state.homePrefs = p.homePrefs;
+      window.__pendingImportData = null;
+
+      try {
+        await dbPut('meta', { key: 'appState', value: state });
+      } catch (err) {
+        console.error('Immediate DB save after import failed:', err);
+        scheduleSave();
+      }
+
+      closeModal();
+      renderHome();
+      renderSavedScripturesList();
+      if (state.currentSessionId) renderNotesList();
+      showToast('Backup ripristinato e salvato con successo!');
     }
 
     async function importBackupJson(e) {
