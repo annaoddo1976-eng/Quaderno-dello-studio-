@@ -751,6 +751,22 @@
           <p class="text-xs">Tocca <b>📂 Carica EPUB</b> in alto per importare la Traduzione del Nuovo Mondo (salvata automaticamente in IndexedDB).</p>
         </div>
       </div>
+
+      <!-- Multi-Verse Selection Action Bar -->
+      <div id="bible-selection-bar" class="hidden px-2.5 py-2 bg-[#F5EBF0] border-t border-[#E8D5DD] space-y-1.5 text-xs shrink-0">
+        <div class="flex items-center justify-between gap-2">
+          <div class="font-bold text-[#4E1A39] truncate">
+            <span id="bible-sel-ref"></span>
+            <span id="bible-sel-count" class="font-normal text-[#765B6B] ml-1"></span>
+          </div>
+          <button type="button" onclick="clearBibleVerseSelection()" class="px-2 py-0.5 rounded-full bg-white border border-[#E8D5DD] text-[#765B6B] hover:text-[#4E1A39] font-bold shrink-0" title="Deseleziona tutti">✕</button>
+        </div>
+        <div class="flex flex-wrap items-center gap-1.5">
+          <button type="button" onclick="openSelectedVersesCommentModal()" class="flex-1 px-2.5 py-1.5 rounded-full bg-[#6B274F] hover:bg-[#4E1A39] text-white font-semibold text-center whitespace-nowrap">💬 Commento unico</button>
+          <button type="button" onclick="saveSelectedBibleVersesToScriptures(false)" class="px-2.5 py-1.5 rounded-full bg-white border border-[#E8D5DD] hover:bg-[#FAF5F8] text-[#4E1A39] font-semibold whitespace-nowrap">⭐ + Scrittura</button>
+          <button type="button" onclick="copySelectedBibleVersesToNote(false)" class="px-2.5 py-1.5 rounded-full bg-[#5A2D6E] hover:bg-[#472058] text-white font-semibold whitespace-nowrap">📝 + Nota</button>
+        </div>
+      </div>
     </div>
 
     <!-- Bible Saved Scriptures View -->
@@ -914,6 +930,7 @@
     let bibleArchive = null;
     let currentBibleBookId = '';
     let currentBibleChapterId = '';
+    let selectedBibleVerses = [];
 
     // Calendar runtime globals
     let calViewMode = 'month';
@@ -3777,6 +3794,8 @@
       if (!bk || !ch) return;
       currentBibleChapterId = ch.id;
       state.biblePrefs.lastChapter = ch.id;
+      selectedBibleVerses = [];
+      updateBibleSelectionBar();
       scheduleSave();
 
       const vSel = document.getElementById('bible-verse-select');
@@ -3788,19 +3807,16 @@
         vSel.disabled = false;
         vSel.innerHTML = ch.verses.map(v => `<option value="${v.num}">v. ${v.num}</option>`).join('');
         reader.innerHTML = `
-          <h4 class="font-serif-title font-bold text-lg text-[#4E1A39] mb-2">${escapeHtml(bk.name)} ${ch.num}</h4>
+          <h4 class="font-serif-title font-bold text-lg text-[#4E1A39] mb-1">${escapeHtml(bk.name)} ${ch.num}</h4>
+          <div class="text-[11px] text-[#765B6B] mb-2">Tocca uno o più versetti per selezionarli e creare un unico commento.</div>
           <div class="space-y-1.5">
             ${ch.verses.map(v => {
               const resolvedFnCount = (v.footnotes || []).filter(fn => fnMap[fn.key] || fnMap[fn.frag]).length;
               return `
-              <div id="bv-${v.num}" onclick="toggleVerseActions(this, '${escapeHtml(bk.name)}', ${ch.num}, ${v.num})" class="cursor-pointer rounded-xl px-2 py-1 hover:bg-[#FAF5F8] transition">
+              <div id="bv-${v.num}" onclick="toggleBibleVerseSelection(${v.num})" class="cursor-pointer rounded-xl px-2 py-1 hover:bg-[#FAF5F8] transition border border-transparent">
                 <span class="font-bold text-[#6B274F] mr-1">${v.num}</span>
                 <span class="bv-text text-[#2A1622]">${escapeHtml(v.text)}</span>
                 ${resolvedFnCount > 0 ? `<button type="button" onclick="event.stopPropagation(); openBibleVerseFootnotes('${escapeHtml(bk.name)}', ${ch.num}, ${v.num})" class="ml-1.5 inline-flex items-center px-1.5 py-0.5 rounded-full bg-[#F3E5EC] hover:bg-[#E7CFE0] text-[#6B274F] text-[11px] font-bold align-middle" title="Leggi nota extra">* Note (${resolvedFnCount})</button>` : ''}
-                <div class="bv-actions hidden mt-1.5 flex items-center gap-1.5 text-xs" onclick="event.stopPropagation()">
-                  <button onclick="saveBibleVerseToScriptures('${escapeHtml(bk.name)}', ${ch.num}, ${v.num}, this)" class="px-2.5 py-1 rounded-full bg-[#6B274F] text-white font-semibold">⭐ + Scrittura</button>
-                  <button onclick="copyBibleVerseToNote('${escapeHtml(bk.name)}', ${ch.num}, ${v.num}, this)" class="px-2.5 py-1 rounded-full bg-[#5A2D6E] text-white font-semibold">📝 + Nota</button>
-                </div>
               </div>
               `;
             }).join('')}
@@ -3835,38 +3851,143 @@
       const el = document.getElementById('bv-' + vNum);
       if (el) {
         el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        el.classList.add('bg-[#F5EBF0]');
-        setTimeout(() => el.classList.remove('bg-[#F5EBF0]'), 1600);
+        el.classList.add('ring-2', 'ring-[#6B274F]/50');
+        setTimeout(() => el.classList.remove('ring-2', 'ring-[#6B274F]/50'), 1400);
       }
     }
 
-    function toggleVerseActions(containerEl) {
-      document.querySelectorAll('#bible-reader-content .bv-actions').forEach(a => {
-        if (!containerEl.contains(a)) a.classList.add('hidden');
-      });
-      const actions = containerEl.querySelector('.bv-actions');
-      if (actions) actions.classList.toggle('hidden');
+    function formatBibleVerseRange(nums) {
+      const sorted = Array.from(new Set(nums.map(Number).filter(n => !isNaN(n)))).sort((a, b) => a - b);
+      if (sorted.length === 0) return '';
+      const ranges = [];
+      let start = sorted[0];
+      let prev = sorted[0];
+      for (let i = 1; i < sorted.length; i++) {
+        if (sorted[i] === prev + 1) {
+          prev = sorted[i];
+        } else {
+          ranges.push(start === prev ? String(start) : `${start}-${prev}`);
+          start = sorted[i];
+          prev = sorted[i];
+        }
+      }
+      ranges.push(start === prev ? String(start) : `${start}-${prev}`);
+      return ranges.join(', ');
     }
 
-    function saveBibleVerseToScriptures(bookName, chapNum, verseNum, btnEl) {
-      const text = btnEl.closest('[id^="bv-"]')?.querySelector('.bv-text')?.textContent?.trim() || '';
-      const ref = `${bookName} ${chapNum}:${verseNum}`;
-      state.savedScriptures.unshift({ id: uid('scr'), ref, text, comment: '', createdAt: Date.now() });
+    function getSelectedBiblePayload() {
+      if (!bibleArchive || selectedBibleVerses.length === 0) return null;
+      const bk = bibleArchive.books.find(b => b.id === currentBibleBookId);
+      const ch = bk?.chapters.find(c => c.id === currentBibleChapterId);
+      if (!bk || !ch || !Array.isArray(ch.verses)) return null;
+
+      const sortedNums = Array.from(new Set(selectedBibleVerses)).sort((a, b) => a - b);
+      const chosen = sortedNums.map(n => ch.verses.find(v => v.num === n)).filter(Boolean);
+      if (chosen.length === 0) return null;
+
+      const rangeStr = formatBibleVerseRange(chosen.map(v => v.num));
+      const ref = `${bk.name} ${ch.num}:${rangeStr}`;
+      const text = chosen.length === 1
+        ? chosen[0].text
+        : chosen.map(v => `${v.num} ${v.text}`).join(' ');
+      return { bookName: bk.name, chapNum: ch.num, nums: chosen.map(v => v.num), ref, text };
+    }
+
+    function toggleBibleVerseSelection(vNum) {
+      const idx = selectedBibleVerses.indexOf(vNum);
+      if (idx === -1) selectedBibleVerses.push(vNum);
+      else selectedBibleVerses.splice(idx, 1);
+
+      const el = document.getElementById('bv-' + vNum);
+      if (el) {
+        const isSel = idx === -1;
+        el.classList.toggle('bg-[#F5EBF0]', isSel);
+        el.classList.toggle('border-[#6B274F]/40', isSel);
+        el.classList.toggle('border-transparent', !isSel);
+      }
+      updateBibleSelectionBar();
+    }
+
+    function clearBibleVerseSelection() {
+      selectedBibleVerses.forEach(vNum => {
+        const el = document.getElementById('bv-' + vNum);
+        if (el) {
+          el.classList.remove('bg-[#F5EBF0]', 'border-[#6B274F]/40');
+          el.classList.add('border-transparent');
+        }
+      });
+      selectedBibleVerses = [];
+      updateBibleSelectionBar();
+    }
+
+    function updateBibleSelectionBar() {
+      const bar = document.getElementById('bible-selection-bar');
+      if (!bar) return;
+      const payload = getSelectedBiblePayload();
+      if (!payload) {
+        bar.classList.add('hidden');
+        return;
+      }
+      document.getElementById('bible-sel-ref').textContent = payload.ref;
+      document.getElementById('bible-sel-count').textContent = payload.nums.length === 1
+        ? '(1 versetto)'
+        : `(${payload.nums.length} versetti)`;
+      bar.classList.remove('hidden');
+    }
+
+    function openSelectedVersesCommentModal() {
+      const payload = getSelectedBiblePayload();
+      if (!payload) return showToast('Seleziona almeno un versetto');
+      openModal(`💬 Commento — ${payload.ref}`, `
+        <div class="space-y-3">
+          <div class="p-3 rounded-2xl bg-[#FAF5F8] border border-[#E8D5DD] text-xs sm:text-sm text-[#2A1622] leading-relaxed max-h-44 overflow-y-auto">
+            <div class="font-bold text-[#6B274F] mb-1">${escapeHtml(payload.ref)}</div>
+            <div>${escapeHtml(payload.text)}</div>
+          </div>
+          <div>
+            <label class="block text-xs font-semibold text-[#765B6B] mb-1">Il tuo commento unico</label>
+            <textarea id="bible-multi-comment-input" rows="4" placeholder="Scrivi qui il commento per tutti i versetti selezionati..." class="w-full px-3 py-2 rounded-xl border border-[#E8D5DD] text-sm focus:outline-none focus:ring-2 focus:ring-[#6B274F]/30"></textarea>
+          </div>
+        </div>
+      `, `
+        <button onclick="closeModal()" class="px-3.5 py-2 rounded-full bg-white border border-[#E8D5DD] text-xs font-semibold">Annulla</button>
+        <button onclick="copySelectedBibleVersesToNote(true)" class="px-3.5 py-2 rounded-full bg-[#5A2D6E] text-white text-xs font-semibold">📝 Salva nelle Note</button>
+        <button onclick="saveSelectedBibleVersesToScriptures(true)" class="px-3.5 py-2 rounded-full bg-[#6B274F] text-white text-xs font-semibold">⭐ Salva in Scritture</button>
+      `);
+      setTimeout(() => document.getElementById('bible-multi-comment-input')?.focus(), 50);
+    }
+
+    function saveSelectedBibleVersesToScriptures(fromModal = false) {
+      const payload = getSelectedBiblePayload();
+      if (!payload) return showToast('Seleziona almeno un versetto');
+      const comment = fromModal ? (document.getElementById('bible-multi-comment-input')?.value || '').trim() : '';
+      state.savedScriptures.unshift({
+        id: uid('scr'),
+        ref: payload.ref,
+        text: payload.text,
+        comment,
+        createdAt: Date.now()
+      });
       document.getElementById('bible-saved-count').textContent = String(state.savedScriptures.length);
       scheduleSave();
       renderHome();
-      showToast('Salvata in Scritture salvate: ' + ref);
+      renderSavedScripturesList();
+      clearBibleVerseSelection();
+      if (fromModal) closeModal();
+      showToast('Salvata in Scritture salvate: ' + payload.ref);
     }
 
-    function copyBibleVerseToNote(bookName, chapNum, verseNum, btnEl) {
+    function copySelectedBibleVersesToNote(fromModal = false) {
       if (!state.currentSessionId) return showToast('Apri una sessione di studio per aggiungere alle note');
-      const text = btnEl.closest('[id^="bv-"]')?.querySelector('.bv-text')?.textContent?.trim() || '';
-      const ref = `${bookName} ${chapNum}:${verseNum}`;
+      const payload = getSelectedBiblePayload();
+      if (!payload) return showToast('Seleziona almeno un versetto');
+      const comment = fromModal ? (document.getElementById('bible-multi-comment-input')?.value || '').trim() : '';
+      const fullText = comment ? `${payload.text}\n\n💬 ${comment}` : payload.text;
       const sd = ensureSessionData(state.currentSessionId);
       sd.notes.push({
         id: uid('note'),
-        title: ref,
-        text,
+        title: payload.ref,
+        text: fullText,
         fontSize: 14,
         bold: false,
         pdfPage: activeSurface === 'pdf' && loadedPdfDoc ? currentPdfPage : null,
@@ -3874,7 +3995,9 @@
       });
       scheduleSave();
       renderNotesList();
-      showToast('Copiata nelle Note della sessione');
+      clearBibleVerseSelection();
+      if (fromModal) closeModal();
+      showToast('Salvata nelle Note della sessione: ' + payload.ref);
     }
 
     function handleBibleBookSearch(q) {
