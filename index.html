@@ -74,6 +74,18 @@
       -webkit-touch-callout: none;
       -webkit-user-drag: none;
     }
+    #view-studio {
+      user-select: none;
+      -webkit-user-select: none;
+      -webkit-touch-callout: none;
+    }
+    #view-studio input,
+    #view-studio textarea,
+    #view-studio [contenteditable="true"] {
+      user-select: text;
+      -webkit-user-select: text;
+      -webkit-touch-callout: default;
+    }
     .annot-layer {
       position: absolute;
       inset: 0;
@@ -676,6 +688,14 @@
       <button onclick="openPastePrepModal()" class="prep-only px-2.5 py-1.5 rounded-lg bg-white border border-[#E8D5DD] text-[#4E1A39] font-semibold hover:bg-[#F5EBF0]">📋 Incolla prep.</button>
       <button onclick="confirmDeleteAllNotes()" class="prep-only ml-auto px-2.5 py-1.5 rounded-lg bg-red-50 border border-red-200 text-red-700 font-semibold hover:bg-red-100">🗑️ Elimina tutte</button>
     </div>
+    <div id="notes-filter-bar" class="px-2 py-1.5 bg-white border-b border-[#E8D5DD] flex items-center gap-1.5 text-xs">
+      <button id="notes-filter-page-btn" onclick="setNotesFilterMode('page')" class="flex-1 px-2.5 py-1 rounded-full border border-[#E8D5DD] font-semibold text-[#4E1A39] bg-[#F5EBF0] truncate">
+        📄 Note pagina
+      </button>
+      <button id="notes-filter-all-btn" onclick="setNotesFilterMode('all')" class="flex-1 px-2.5 py-1 rounded-full border border-[#5A2D6E] font-semibold text-white bg-[#5A2D6E] truncate">
+        📋 Tutte
+      </button>
+    </div>
     <div id="notes-list-container" class="flex-1 overflow-y-auto p-2.5 space-y-2.5 bg-[#F9F4F7]"></div>
     <div class="win-resize-handle"></div>
   </div>
@@ -828,7 +848,7 @@
     // ==================== CONSTANTS & DEFAULT STATE ====================
     const DB_NAME = 'QuadernoStudioDB_v2';
     const DB_VERSION = 1;
-    const BIBLE_CACHE_VERSION = 7;
+    const BIBLE_CACHE_VERSION = 8;
 
     const DEFAULT_SESSIONS = [
       { id: 'torre', name: 'La Torre di Guardia', icon: '📄', defaultSurface: 'pdf', jwUrl: 'https://www.jw.org/it/biblioteca-digitale/riviste/', jwLabel: 'Riviste' },
@@ -882,6 +902,7 @@
     let undoStack = [];
     let redoStack = [];
     let activeVideoObjectUrl = null;
+    let notesFilterMode = 'all';
 
     // Float PDF globals
     let floatPdfDoc = null;
@@ -1010,6 +1031,17 @@
           if (b1) b1.textContent = 'Errore salvataggio';
         }
       }, 280);
+    }
+
+    function flushSaveNow() {
+      if (!db) return;
+      clearTimeout(saveTimer);
+      try {
+        const tx = db.transaction('meta', 'readwrite');
+        tx.objectStore('meta').put({ key: 'appState', value: state });
+      } catch (err) {
+        console.warn('Flush save warning:', err);
+      }
     }
 
     async function loadAppState() {
@@ -1605,6 +1637,7 @@
         redrawAnnotations();
         renderPdfImagesOverlay();
         updatePdfTouchAction();
+        renderNotesList();
       } catch (err) {
         if (err && err.name === 'RenderingCancelledException') return;
         console.error('Render PDF error:', err);
@@ -2457,14 +2490,40 @@
       document.querySelectorAll('#notes-list-container textarea.note-textarea').forEach(autoResizeTextarea);
     }
 
+    function setNotesFilterMode(mode) {
+      notesFilterMode = mode === 'page' ? 'page' : 'all';
+      renderNotesList();
+    }
+
+    function updateNotesFilterBarUI(allCount, pageCount) {
+      const pageBtn = document.getElementById('notes-filter-page-btn');
+      const allBtn = document.getElementById('notes-filter-all-btn');
+      if (!pageBtn || !allBtn) return;
+
+      const hasPdfPage = activeSurface === 'pdf' && loadedPdfDoc && currentPdfPage >= 1;
+      pageBtn.textContent = hasPdfPage ? `📄 Pag. ${currentPdfPage} (${pageCount})` : `📄 Note pagina (${pageCount})`;
+      allBtn.textContent = `📋 Tutte (${allCount})`;
+
+      const isPage = notesFilterMode === 'page';
+      pageBtn.className = 'flex-1 px-2.5 py-1 rounded-full border font-semibold truncate ' +
+        (isPage ? 'bg-[#5A2D6E] text-white border-[#5A2D6E]' : 'bg-[#F5EBF0] text-[#4E1A39] border-[#E8D5DD]');
+      allBtn.className = 'flex-1 px-2.5 py-1 rounded-full border font-semibold truncate ' +
+        (!isPage ? 'bg-[#5A2D6E] text-white border-[#5A2D6E]' : 'bg-[#F5EBF0] text-[#4E1A39] border-[#E8D5DD]');
+    }
+
     function renderNotesList() {
       const container = document.getElementById('notes-list-container');
       if (!container) return;
       if (!state.currentSessionId) {
+        updateNotesFilterBarUI(0, 0);
         container.innerHTML = `<div class="text-center text-xs text-[#765B6B] py-8">Apri una sessione di studio per visualizzare o aggiungere note.</div>`;
         return;
       }
       const sd = ensureSessionData(state.currentSessionId);
+      const hasPdfPage = activeSurface === 'pdf' && loadedPdfDoc && currentPdfPage >= 1;
+      const pageNotes = hasPdfPage ? sd.notes.filter(n => Number(n.pdfPage) === Number(currentPdfPage)) : [];
+      updateNotesFilterBarUI(sd.notes.length, pageNotes.length);
+
       if (sd.notes.length === 0) {
         container.innerHTML = `<div class="text-center text-xs text-[#765B6B] py-8 space-y-2">
           <div class="text-3xl">📝</div>
@@ -2474,7 +2533,28 @@
         return;
       }
 
-      container.innerHTML = sd.notes.map((n, idx) => {
+      const visibleNotes = (notesFilterMode === 'page' && hasPdfPage) ? pageNotes : sd.notes;
+      if (notesFilterMode === 'page' && !hasPdfPage) {
+        container.innerHTML = `<div class="text-center text-xs text-[#765B6B] py-8 space-y-2.5">
+          <div class="text-2xl">📄</div>
+          <p>Il filtro <b>Note pagina</b> funziona quando hai un PDF aperto.</p>
+          <button onclick="setNotesFilterMode('all')" class="px-3.5 py-1.5 rounded-full bg-[#5A2D6E] text-white font-semibold">Mostra tutte le note (${sd.notes.length})</button>
+        </div>`;
+        return;
+      }
+      if (visibleNotes.length === 0 && notesFilterMode === 'page') {
+        container.innerHTML = `<div class="text-center text-xs text-[#765B6B] py-8 space-y-2.5">
+          <div class="text-2xl">📄</div>
+          <p>Nessuna nota collegata alla <b>pagina ${currentPdfPage}</b>.</p>
+          <div class="flex flex-wrap justify-center gap-2 pt-1">
+            <button onclick="openAddNoteModal()" class="prep-only px-3 py-1.5 rounded-full bg-[#5A2D6E] text-white font-semibold">+ Nota per pag. ${currentPdfPage}</button>
+            <button onclick="setNotesFilterMode('all')" class="px-3 py-1.5 rounded-full bg-white border border-[#E8D5DD] text-[#4E1A39] font-semibold">Vedi tutte (${sd.notes.length})</button>
+          </div>
+        </div>`;
+        return;
+      }
+
+      container.innerHTML = visibleNotes.map((n, idx) => {
         const fSize = n.fontSize || 14;
         const boldCls = n.bold ? 'font-bold' : '';
         const imgHtml = Array.isArray(n.images) && n.images.length
@@ -2492,7 +2572,7 @@
               <div class="flex items-center gap-1 shrink-0">
                 <button onclick="openNoteFullModal('${n.id}')" class="w-6 h-6 rounded bg-[#F5EBF0] text-[#4E1A39] text-xs font-bold" title="Leggi a schermo grande">⤢</button>
                 <button onclick="moveNote('${n.id}', -1)" class="prep-only w-6 h-6 rounded bg-[#FAF5F8] border border-[#E8D5DD] text-[10px]" ${idx === 0 ? 'disabled' : ''}>↑</button>
-                <button onclick="moveNote('${n.id}', 1)" class="prep-only w-6 h-6 rounded bg-[#FAF5F8] border border-[#E8D5DD] text-[10px]" ${idx === sd.notes.length - 1 ? 'disabled' : ''}>↓</button>
+                <button onclick="moveNote('${n.id}', 1)" class="prep-only w-6 h-6 rounded bg-[#FAF5F8] border border-[#E8D5DD] text-[10px]" ${idx === visibleNotes.length - 1 ? 'disabled' : ''}>↓</button>
                 <button onclick="deleteSingleNote('${n.id}')" class="prep-only w-6 h-6 rounded bg-red-50 text-red-600 text-xs" title="Elimina nota">🗑️</button>
               </div>
             </div>
@@ -2620,12 +2700,27 @@
 
     function moveNote(noteId, dir) {
       const arr = ensureSessionData(state.currentSessionId).notes;
-      const i = arr.findIndex(x => x.id === noteId);
-      const j = i + dir;
-      if (i < 0 || j < 0 || j >= arr.length) return;
-      const tmp = arr[i];
-      arr[i] = arr[j];
-      arr[j] = tmp;
+      const hasPdfPage = activeSurface === 'pdf' && loadedPdfDoc && currentPdfPage >= 1;
+      if (notesFilterMode === 'page' && hasPdfPage) {
+        const visibleIndices = arr
+          .map((item, idx) => (Number(item.pdfPage) === Number(currentPdfPage) ? idx : -1))
+          .filter(idx => idx !== -1);
+        const curAbsIdx = arr.findIndex(x => x.id === noteId);
+        const posInVisible = visibleIndices.indexOf(curAbsIdx);
+        const targetPos = posInVisible + dir;
+        if (posInVisible < 0 || targetPos < 0 || targetPos >= visibleIndices.length) return;
+        const swapAbsIdx = visibleIndices[targetPos];
+        const tmp = arr[curAbsIdx];
+        arr[curAbsIdx] = arr[swapAbsIdx];
+        arr[swapAbsIdx] = tmp;
+      } else {
+        const i = arr.findIndex(x => x.id === noteId);
+        const j = i + dir;
+        if (i < 0 || j < 0 || j >= arr.length) return;
+        const tmp = arr[i];
+        arr[i] = arr[j];
+        arr[j] = tmp;
+      }
       scheduleSave();
       renderNotesList();
     }
@@ -2796,13 +2891,68 @@
 
     function normalizeItalianBookMatch(text) {
       const clean = (text || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
-      for (let i = 0; i < ITALIAN_BIBLE_BOOKS.length; i++) {
-        const bn = ITALIAN_BIBLE_BOOKS[i].toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-        if (clean === bn || clean.startsWith(bn + ' ') || clean.includes(' ' + bn + ' ')) {
-          return { index: i, name: ITALIAN_BIBLE_BOOKS[i] };
+      if (!clean) return null;
+      // Ordina dal nome piu lungo al piu corto cosi "1 Giovanni", "2 Corinti", "2 Samuele" hanno priorita su "Giovanni", ecc.
+      const candidates = ITALIAN_BIBLE_BOOKS.map((name, index) => ({
+        index,
+        name,
+        norm: name.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+      })).sort((a, b) => b.norm.length - a.norm.length);
+
+      for (let i = 0; i < candidates.length; i++) {
+        const c = candidates[i];
+        const escaped = c.norm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const re = new RegExp(`(?:^|\\s)${escaped}(?:\\s|$)`);
+        if (re.test(clean)) {
+          return { index: c.index, name: c.name, norm: c.norm };
         }
       }
       return null;
+    }
+
+    function detectChapterNumberFromDoc(doc, pageTitle, bookInfo, fallbackNum) {
+      // 1. Marcatori affidabili negli EPUB JW.org: id="chapter12_verse1" o id="v47012001"
+      if (doc && doc.body) {
+        const idNodes = doc.body.querySelectorAll('[id]');
+        for (let i = 0; i < idNodes.length; i++) {
+          const idVal = idNodes[i].getAttribute('id') || '';
+          const m1 = idVal.match(/^chapter(\d+)_verse\d+$/i);
+          if (m1) {
+            const n = parseInt(m1[1], 10);
+            if (n >= 1 && n <= 150) return n;
+          }
+          const m2 = idVal.match(/^v(\d{2})(\d{3})(\d{3})$/i);
+          if (m2) {
+            const n = parseInt(m2[2], 10);
+            if (n >= 1 && n <= 150) return n;
+          }
+        }
+        // 2. Capilettera capitolo (es. <span class="w_ch">3</span>)
+        const wch = doc.body.querySelector('.w_ch, .chapterNum, .chapNum');
+        if (wch) {
+          const mWch = (wch.textContent || '').trim().match(/^(\d{1,3})$/);
+          if (mWch) {
+            const n = parseInt(mWch[1], 10);
+            if (n >= 1 && n <= 150) return n;
+          }
+        }
+      }
+
+      // 3. Dal titolo della pagina, MA rimuovendo prima il nome del libro (cosi il "2" di "2 Corinti" non viene scambiato per il capitolo!)
+      if (pageTitle) {
+        let rest = pageTitle.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
+        if (bookInfo && bookInfo.norm) {
+          const escaped = bookInfo.norm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          rest = rest.replace(new RegExp(`(?:^|\\s)${escaped}(?:\\s|$)`), ' ').trim();
+        }
+        const mTitle = rest.match(/\b(\d{1,3})\b/);
+        if (mTitle) {
+          const n = parseInt(mTitle[1], 10);
+          if (n >= 1 && n <= 150) return n;
+        }
+      }
+
+      return fallbackNum;
     }
 
     function parseXmlOrHtmlDoc(str) {
@@ -2959,9 +3109,14 @@
           if (!bookBuckets[bkId]) {
             bookBuckets[bkId] = { id: bkId, order: currentBookInfo.index, name: currentBookInfo.name, isExtra: false, chapters: [] };
           }
-          const chapNumMatch = pageTitle.match(/\b(\d{1,3})\b/);
-          const chapNum = chapNumMatch ? parseInt(chapNumMatch[1], 10) : (bookBuckets[bkId].chapters.length + 1);
-          bookBuckets[bkId].chapters.push({
+          const existingChapters = bookBuckets[bkId].chapters;
+          const fallbackNum = existingChapters.length + 1;
+          let chapNum = detectChapterNumberFromDoc(doc, pageTitle, currentBookInfo, fallbackNum);
+          // Evita duplicazioni accidentali dello stesso numero di capitolo nello stesso libro
+          if (existingChapters.some(ch => ch.num === chapNum)) {
+            chapNum = fallbackNum;
+          }
+          existingChapters.push({
             id: uid('ch'),
             num: chapNum,
             title: `Capitolo ${chapNum}`,
@@ -3975,7 +4130,7 @@
     function openBackupModal() {
       openModal('💾 Backup & Ripristino', `
         <div class="space-y-3 text-xs sm:text-sm">
-          <p class="text-[#765B6B]">Salva una copia di sicurezza di tutte le tue sessioni, note, immagini sui PDF, scritture salvate, segnalibri, calendario e obiettivi.</p>
+          <p class="text-[#765B6B]">Salva una copia di sicurezza completa di tutte le tue sessioni, <b>PDF caricati</b>, evidenziazioni, firme/appunti a penna, immagini sui PDF, note, scritture salvate, segnalibri, calendario e obiettivi.</p>
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
             <button onclick="exportBackupJson()" class="px-4 py-3 rounded-2xl bg-[#6B274F] text-white font-semibold shadow-sm hover:opacity-95">
               ⬇️ Esporta Backup (.json)
@@ -3989,23 +4144,87 @@
       `);
     }
 
-    function exportBackupJson() {
-      const payload = {
-        format: 'QuadernoStudioBackup',
-        version: 2,
-        exportedAt: new Date().toISOString(),
-        state
-      };
-      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `Quaderno_Studio_Backup_${getTodayIso()}.json`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
-      showToast('Backup esportato correttamente');
+    function arrayBufferToBase64(buffer) {
+      const bytes = new Uint8Array(buffer);
+      const chunkSize = 0x8000;
+      let binary = '';
+      for (let i = 0; i < bytes.length; i += chunkSize) {
+        const sub = bytes.subarray(i, i + chunkSize);
+        binary += String.fromCharCode.apply(null, sub);
+      }
+      return btoa(binary);
+    }
+
+    function base64ToArrayBuffer(b64) {
+      const clean = String(b64 || '').replace(/^data:[^;]+;base64,/, '').replace(/\s+/g, '');
+      const binary = atob(clean);
+      const len = binary.length;
+      const bytes = new Uint8Array(len);
+      for (let i = 0; i < len; i++) {
+        bytes[i] = binary.charCodeAt(i);
+      }
+      return bytes.buffer;
+    }
+
+    async function exportBackupJson() {
+      try {
+        showToast('Preparazione backup completo (note, PDF e evidenziazioni)...');
+        const embeddedFiles = {};
+        const fileIdsToExport = new Set();
+
+        Object.values(state.sessionData || {}).forEach(sd => {
+          if (sd && sd.pdfFileId) fileIdsToExport.add(sd.pdfFileId);
+          if (sd && sd.floatPdfFileId) fileIdsToExport.add(sd.floatPdfFileId);
+        });
+
+        let pdfCount = 0;
+        let skippedLarge = 0;
+        for (const fid of fileIdsToExport) {
+          try {
+            const rec = await dbGet('files', fid);
+            if (rec && rec.data) {
+              const byteLen = rec.data.byteLength || 0;
+              // Include PDFs up to 35MB in the JSON backup
+              if (byteLen > 0 && byteLen <= 35 * 1024 * 1024) {
+                embeddedFiles[fid] = {
+                  id: fid,
+                  name: rec.name || 'documento.pdf',
+                  type: rec.type || 'application/pdf',
+                  base64: arrayBufferToBase64(rec.data)
+                };
+                pdfCount++;
+              } else if (byteLen > 35 * 1024 * 1024) {
+                skippedLarge++;
+              }
+            }
+          } catch (fileErr) {
+            console.warn('Skip file in backup:', fid, fileErr);
+          }
+        }
+
+        const payload = {
+          format: 'QuadernoStudioBackup',
+          version: 3,
+          exportedAt: new Date().toISOString(),
+          state,
+          embeddedFiles
+        };
+        const blob = new Blob([JSON.stringify(payload)], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `Quaderno_Studio_Backup_${getTodayIso()}.json`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1500);
+        showToast(skippedLarge > 0
+          ? `Backup esportato (${pdfCount} PDF inclusi, ${skippedLarge} troppo grandi saltati)`
+          : `Backup completo esportato (${pdfCount} PDF inclusi)`);
+      } catch (err) {
+        console.error('Export backup error:', err);
+        showToast('Errore durante l\'esportazione del backup');
+      }
     }
 
     function stripHtmlToPlain(str) {
@@ -4028,11 +4247,25 @@
       return null;
     }
 
+    function mergeStrokeMaps(targetMap, sourceMap) {
+      if (!sourceMap || typeof sourceMap !== 'object') return 0;
+      let pagesAdded = 0;
+      Object.entries(sourceMap).forEach(([pageKey, strokes]) => {
+        if (!Array.isArray(strokes) || strokes.length === 0) return;
+        const pKey = String(pageKey);
+        if (!Array.isArray(targetMap[pKey])) targetMap[pKey] = [];
+        targetMap[pKey] = targetMap[pKey].concat(strokes);
+        pagesAdded++;
+      });
+      return pagesAdded;
+    }
+
     async function importBackupJson(e) {
       const file = e.target.files[0];
       e.target.value = '';
       if (!file) return;
       try {
+        showToast('Analisi del file di backup in corso...');
         const text = await file.text();
         const parsed = JSON.parse(text);
         const root = parsed.state || parsed.appState || parsed.data || parsed;
@@ -4043,8 +4276,42 @@
         const newScriptures = [...state.savedScriptures];
         const newBookmarks = [...state.bookmarks];
         const newEvents = [...state.calendarEvents];
+        const filesToRestore = [];
+        const restoredFileIdSet = new Set();
         const sessionIdAliasMap = {};
         let importedNotesCount = 0;
+        let importedAnnotPagesCount = 0;
+
+        const registerEmbeddedFile = (fObj, fallbackId = '') => {
+          if (!fObj || typeof fObj !== 'object') return null;
+          const b64 = fObj.base64 || fObj.dataUrl || fObj.content || (typeof fObj.data === 'string' ? fObj.data : '');
+          if (!b64 || typeof b64 !== 'string' || b64.length < 32) return null;
+          const fid = fObj.id || fallbackId || uid('pdf');
+          if (!restoredFileIdSet.has(fid)) {
+            restoredFileIdSet.add(fid);
+            filesToRestore.push({
+              id: fid,
+              name: fObj.name || fObj.fileName || 'documento.pdf',
+              type: fObj.type || fObj.mimeType || 'application/pdf',
+              base64: b64
+            });
+          }
+          return fid;
+        };
+
+        // Collect embedded PDF files from all supported backup layouts
+        const fileContainers = [parsed.embeddedFiles, parsed.files, parsed.pdfFiles, parsed.pdfs, root.embeddedFiles, root.files, root.pdfFiles, root.pdfs];
+        fileContainers.forEach(fc => {
+          if (!fc) return;
+          if (Array.isArray(fc)) {
+            fc.forEach(item => registerEmbeddedFile(item));
+          } else if (typeof fc === 'object') {
+            Object.entries(fc).forEach(([k, item]) => {
+              if (typeof item === 'string') registerEmbeddedFile({ id: k, base64: item }, k);
+              else registerEmbeddedFile(item, k);
+            });
+          }
+        });
 
         const ensureTargetSession = (rawKey, fallbackName = '', meta = {}) => {
           if (rawKey && sessionIdAliasMap[rawKey]) return sessionIdAliasMap[rawKey];
@@ -4096,8 +4363,12 @@
               floatPdfFileName: ''
             };
           }
-          if (!Array.isArray(newSessionData[sid].notes)) newSessionData[sid].notes = [];
-          return newSessionData[sid];
+          const sd = newSessionData[sid];
+          if (!Array.isArray(sd.notes)) sd.notes = [];
+          if (!sd.pdfAnnotations) sd.pdfAnnotations = {};
+          if (!sd.pdfImages) sd.pdfImages = {};
+          if (!sd.nbStrokes) sd.nbStrokes = {};
+          return sd;
         };
 
         const addNormalizedNote = (sid, rawNote, idx) => {
@@ -4115,16 +4386,16 @@
             body = stripHtmlToPlain(rawNote);
             title = 'Nota ' + (sd.notes.length + 1);
           } else if (typeof rawNote === 'object') {
-            noteId = rawNote.id || uid('note');
+            noteId = rawNote.id || rawNote.noteId || uid('note');
             title = stripHtmlToPlain(rawNote.title || rawNote.name || rawNote.heading || rawNote.question || ('Nota ' + (idx + 1)));
             const parts = [];
             if (rawNote.question && rawNote.question !== title) parts.push(stripHtmlToPlain(rawNote.question));
-            const mainText = rawNote.text ?? rawNote.html ?? rawNote.content ?? rawNote.body ?? rawNote.comment ?? rawNote.answer ?? rawNote.note ?? rawNote.value ?? '';
+            const mainText = rawNote.text ?? rawNote.htmlContent ?? rawNote.noteHtml ?? rawNote.html ?? rawNote.content ?? rawNote.body ?? rawNote.comment ?? rawNote.answer ?? rawNote.note ?? rawNote.value ?? '';
             if (mainText) parts.push(stripHtmlToPlain(String(mainText)));
             body = parts.join('\n').trim();
             fontSize = Number(rawNote.fontSize) || 14;
             bold = !!rawNote.bold;
-            const rawPg = rawNote.pdfPage ?? rawNote.page ?? rawNote.pageNum ?? (Array.isArray(rawNote.pages) ? rawNote.pages[0] : null);
+            const rawPg = rawNote.pdfPage ?? rawNote.pageNumber ?? rawNote.page ?? rawNote.pageNum ?? (Array.isArray(rawNote.pdfPages) ? rawNote.pdfPages[0] : (Array.isArray(rawNote.pages) ? rawNote.pages[0] : null));
             const parsedPg = parseInt(rawPg, 10);
             pdfPage = (!isNaN(parsedPg) && parsedPg >= 1) ? parsedPg : null;
             if (Array.isArray(rawNote.images)) images = rawNote.images.filter(Boolean);
@@ -4135,12 +4406,16 @@
 
           if (!title && !body && images.length === 0) return;
 
-          // Evita duplicati esatti se re-importi lo stesso backup
-          const isDup = sd.notes.some(existing =>
+          const existingIdx = sd.notes.findIndex(existing =>
             (existing.id && existing.id === noteId) ||
             ((existing.title || '').trim() === (title || '').trim() && (existing.text || '').trim() === (body || '').trim())
           );
-          if (isDup) return;
+          if (existingIdx !== -1) {
+            // Update page link or missing text if the existing note was empty
+            if (!sd.notes[existingIdx].pdfPage && pdfPage) sd.notes[existingIdx].pdfPage = pdfPage;
+            if (!sd.notes[existingIdx].text && body) sd.notes[existingIdx].text = body;
+            return;
+          }
 
           sd.notes.push({
             id: noteId,
@@ -4173,12 +4448,48 @@
           if (Array.isArray(obj.paragraphs)) obj.paragraphs.forEach((p, i) => addNormalizedNote(sid, p, i));
           if (Array.isArray(obj.items)) obj.items.forEach((it, i) => addNormalizedNote(sid, it, i));
           if (Array.isArray(obj.scriptures)) obj.scriptures.forEach(addNormalizedScripture);
-          if (obj.pdfAnnotations && typeof obj.pdfAnnotations === 'object') sd.pdfAnnotations = Object.assign({}, sd.pdfAnnotations, obj.pdfAnnotations);
-          if (obj.pdfImages && typeof obj.pdfImages === 'object') sd.pdfImages = Object.assign({}, sd.pdfImages, obj.pdfImages);
-          if (obj.nbStrokes && typeof obj.nbStrokes === 'object') sd.nbStrokes = Object.assign({}, sd.nbStrokes, obj.nbStrokes);
-          if (obj.strokes && typeof obj.strokes === 'object') sd.nbStrokes = Object.assign({}, sd.nbStrokes, obj.strokes);
-          if (obj.nbPages && Number(obj.nbPages) > 0) sd.nbPages = Math.max(sd.nbPages, Number(obj.nbPages));
+
+          // PDF reference & inline base64 PDF
+          if (obj.pdfBase64 || obj.pdfDataUrl || (typeof obj.pdfData === 'string' && obj.pdfData.length > 100)) {
+            const fid = registerEmbeddedFile({
+              id: obj.pdfFileId || obj.pdfId || uid('pdf'),
+              name: obj.pdfFileName || 'documento.pdf',
+              type: 'application/pdf',
+              base64: obj.pdfBase64 || obj.pdfDataUrl || obj.pdfData
+            });
+            if (fid) {
+              sd.pdfFileId = fid;
+              sd.pdfFileName = obj.pdfFileName || 'documento.pdf';
+            }
+          } else if (obj.pdfFileId && restoredFileIdSet.has(obj.pdfFileId)) {
+            sd.pdfFileId = obj.pdfFileId;
+            if (obj.pdfFileName) sd.pdfFileName = obj.pdfFileName;
+          }
+
+          if (obj.floatPdfFileId && restoredFileIdSet.has(obj.floatPdfFileId)) {
+            sd.floatPdfFileId = obj.floatPdfFileId;
+            if (obj.floatPdfFileName) sd.floatPdfFileName = obj.floatPdfFileName;
+          }
+
+          if (obj.pdfLastPage && Number(obj.pdfLastPage) >= 1) sd.pdfLastPage = Number(obj.pdfLastPage);
+          if (obj.nbLastPage && Number(obj.nbLastPage) >= 1) sd.nbLastPage = Number(obj.nbLastPage);
+          if (obj.nbPages && Number(obj.nbPages) > 0) sd.nbPages = Math.max(sd.nbPages || 1, Number(obj.nbPages));
           if (obj.surface) sd.surface = obj.surface;
+
+          importedAnnotPagesCount += mergeStrokeMaps(sd.pdfAnnotations, obj.pdfAnnotations);
+          importedAnnotPagesCount += mergeStrokeMaps(sd.pdfAnnotations, obj.annotations);
+          importedAnnotPagesCount += mergeStrokeMaps(sd.nbStrokes, obj.nbStrokes);
+          importedAnnotPagesCount += mergeStrokeMaps(sd.nbStrokes, obj.strokes);
+
+          if (obj.pdfImages && typeof obj.pdfImages === 'object') {
+            Object.entries(obj.pdfImages).forEach(([pKey, imgs]) => {
+              if (!Array.isArray(imgs)) return;
+              if (!Array.isArray(sd.pdfImages[pKey])) sd.pdfImages[pKey] = [];
+              imgs.forEach(im => {
+                if (im && !sd.pdfImages[pKey].some(x => x.id === im.id)) sd.pdfImages[pKey].push(im);
+              });
+            });
+          }
         };
 
         // 1. Import sessions / tabs / sections array
@@ -4242,11 +4553,19 @@
           root.calendarEvents.forEach(ev => { if (ev && !newEvents.some(x => x.id === ev.id)) newEvents.push(ev); });
         }
 
-        // Riepilogo per sessione delle note trovate
-        const notesBreakdown = newSessions
-          .map(s => ({ name: s.name, count: (newSessionData[s.id]?.notes || []).length }))
-          .filter(x => x.count > 0)
-          .map(x => `<li class="text-xs text-[#765B6B]">${escapeHtml(x.name)}: <b>${x.count}</b></li>`)
+        // Riepilogo dettagliato delle sessioni con note, PDF o evidenziazioni
+        const restoredSessionsSummary = newSessions
+          .map(s => {
+            const sd = newSessionData[s.id];
+            const nCount = (sd?.notes || []).length;
+            const hasPdf = !!(sd?.pdfFileId && restoredFileIdSet.has(sd.pdfFileId));
+            const aCount = Object.keys(sd?.pdfAnnotations || {}).length + Object.keys(sd?.nbStrokes || {}).length;
+            return { id: s.id, name: s.name, nCount, hasPdf, aCount };
+          })
+          .filter(x => x.nCount > 0 || x.hasPdf || x.aCount > 0);
+
+        const breakdownHtml = restoredSessionsSummary
+          .map(x => `<li class="text-xs text-[#765B6B]"><b>${escapeHtml(x.name)}</b>: ${x.nCount} note${x.hasPdf ? ', PDF incluso' : ''}${x.aCount > 0 ? `, ${x.aCount} pag. annotate` : ''}</li>`)
           .join('');
 
         window.__pendingImportData = {
@@ -4256,20 +4575,24 @@
           bookmarks: newBookmarks,
           calendarEvents: newEvents,
           calendarNotebook: root.calendarNotebook || state.calendarNotebook,
-          homePrefs: root.homePrefs ? Object.assign({}, state.homePrefs, root.homePrefs) : state.homePrefs
+          homePrefs: root.homePrefs ? Object.assign({}, state.homePrefs, root.homePrefs) : state.homePrefs,
+          filesToRestore,
+          restoredSessionsSummary
         };
 
         openModal('Conferma ripristino backup', `
           <div class="space-y-2 text-xs sm:text-sm">
-            <p>Il file di backup è valido! Ecco i dati pronti per il ripristino:</p>
+            <p>Il file di backup è valido! Ecco cosa verrà ripristinato:</p>
             <ul class="list-disc pl-5 space-y-1 text-[#4E1A39] font-medium">
               <li>Sessioni: <b>${newSessions.length}</b></li>
-              <li>Nuove note ripristinate: <b>${importedNotesCount}</b></li>
+              <li>Note pronte al ripristino: <b>${importedNotesCount}</b></li>
+              <li>File PDF inclusi nel backup: <b>${filesToRestore.length}</b></li>
+              <li>Pagine con evidenziazioni/disegni: <b>${importedAnnotPagesCount}</b></li>
               <li>Scritture salvate: <b>${newScriptures.length}</b></li>
               <li>Appuntamenti calendario: <b>${newEvents.length}</b></li>
-              <li>Segnalibri: <b>${newBookmarks.length}</b></li>
             </ul>
-            ${notesBreakdown ? `<div class="pt-1"><div class="text-xs font-bold text-[#4E1A39] mb-1">Note per sessione:</div><ul class="list-disc pl-5 space-y-0.5">${notesBreakdown}</ul></div>` : ''}
+            ${filesToRestore.length === 0 ? `<p class="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded-xl p-2">Nota: questo vecchio file di backup non conteneva i file PDF binari (ma contiene le tue note e le evidenziazioni). Se ricarichi lo stesso PDF nella sessione, ritroverai subito le tue evidenziazioni; dai prossimi backup invece anche i PDF verranno inclusi automaticamente.</p>` : ''}
+            ${breakdownHtml ? `<div class="pt-1"><div class="text-xs font-bold text-[#4E1A39] mb-1">Contenuto trovato per sessione:</div><ul class="list-disc pl-5 space-y-0.5">${breakdownHtml}</ul></div>` : ''}
           </div>
         `, `
           <button onclick="closeModal()" class="px-4 py-2 rounded-full bg-white border border-[#E8D5DD] text-xs font-semibold">Annulla</button>
@@ -4284,168 +4607,67 @@
     async function applyPendingBackupImport() {
       const p = window.__pendingImportData;
       if (!p) return;
-      state.sessions = p.sessions;
-      state.sessionData = p.sessionData;
-      state.savedScriptures = p.savedScriptures;
-      state.bookmarks = p.bookmarks;
-      state.calendarEvents = p.calendarEvents;
-      state.calendarNotebook = p.calendarNotebook;
-      state.homePrefs = p.homePrefs;
-      window.__pendingImportData = null;
-
       try {
+        showToast('Salvataggio dei dati ripristinati...');
+        // 1. Restore all embedded PDF files into IndexedDB first
+        for (const f of (p.filesToRestore || [])) {
+          try {
+            const buf = base64ToArrayBuffer(f.base64);
+            await dbPut('files', { id: f.id, name: f.name, type: f.type, data: buf });
+          } catch (fErr) {
+            console.error('Error restoring PDF file:', f.id, fErr);
+          }
+        }
+
+        // 2. Apply state and persist immediately in IndexedDB
+        state.sessions = p.sessions;
+        state.sessionData = p.sessionData;
+        state.savedScriptures = p.savedScriptures;
+        state.bookmarks = p.bookmarks;
+        state.calendarEvents = p.calendarEvents;
+        state.calendarNotebook = p.calendarNotebook;
+        state.homePrefs = p.homePrefs;
+        const summary = p.restoredSessionsSummary || [];
+        window.__pendingImportData = null;
+        notesFilterMode = 'all';
+
         await dbPut('meta', { key: 'appState', value: state });
+
+        renderHome();
+        renderSavedScripturesList();
+
+        // 3. If currently inside a session, reload it immediately (PDF + highlights + notes)
+        if (state.currentSessionId) {
+          closeModal();
+          await openSession(state.currentSessionId);
+          const curSd = ensureSessionData(state.currentSessionId);
+          if (curSd.notes.length > 0) openFloatingWindow('win-notes');
+          showToast('Backup ripristinato e salvato con successo!');
+          return;
+        }
+
+        // 4. If on Home, show direct buttons to jump right into the restored session(s)
+        if (summary.length > 0) {
+          const btns = summary.map(item => `
+            <button onclick="closeModal(); openSession('${item.id}').then(() => { if (${item.nCount} > 0) openFloatingWindow('win-notes'); });" class="w-full text-left px-3.5 py-2.5 rounded-2xl bg-[#F5EBF0] hover:bg-[#EAD6E1] border border-[#E8D5DD] flex items-center justify-between gap-2 text-xs font-semibold text-[#4E1A39]">
+              <span class="truncate">📖 ${escapeHtml(item.name)}</span>
+              <span class="shrink-0 text-[11px] font-normal text-[#765B6B]">${item.nCount} note${item.hasPdf ? ' • PDF' : ''} →</span>
+            </button>
+          `).join('');
+          openModal('Ripristino completato ✓', `
+            <p class="text-xs sm:text-sm text-[#2A1622]">I tuoi dati sono stati salvati in IndexedDB. Tocca una sessione qui sotto per aprire subito le note e il PDF ripristinati:</p>
+            <div class="space-y-2 pt-1">${btns}</div>
+          `, `
+            <button onclick="closeModal()" class="px-4 py-2 rounded-full bg-[#6B274F] text-white text-xs font-semibold">Resta nella Home</button>
+          `);
+        } else {
+          closeModal();
+          showToast('Backup ripristinato e salvato con successo!');
+        }
       } catch (err) {
-        console.error('Immediate DB save after import failed:', err);
-        scheduleSave();
+        console.error('Apply import error:', err);
+        showToast('Errore nel salvataggio del backup ripristinato');
       }
-
-      closeModal();
-      renderHome();
-      renderSavedScripturesList();
-      if (state.currentSessionId) renderNotesList();
-      showToast('Backup ripristinato e salvato con successo!');
-    }
-
-    async function importBackupJson(e) {
-      const file = e.target.files[0];
-      e.target.value = '';
-      if (!file) return;
-      try {
-        const text = await file.text();
-        const parsed = JSON.parse(text);
-        const root = parsed.state || parsed.appState || parsed.data || parsed;
-        if (!root || typeof root !== 'object') throw new Error('Struttura JSON non valida');
-
-        const newSessions = JSON.parse(JSON.stringify(state.sessions));
-        const newSessionData = JSON.parse(JSON.stringify(state.sessionData));
-        const newScriptures = [...state.savedScriptures];
-        const newBookmarks = [...state.bookmarks];
-        const newEvents = [...state.calendarEvents];
-        let importedNotesCount = 0;
-
-        const getTargetSd = (sid) => {
-          if (!newSessionData[sid]) {
-            newSessionData[sid] = { surface: null, pdfFileId: null, pdfFileName: '', pdfLastPage: 1, pdfAnnotations: {}, pdfImages: {}, nbPages: 1, nbLastPage: 1, nbStrokes: {}, notes: [], videoFileId: null, videoFileName: '' };
-          }
-          return newSessionData[sid];
-        };
-
-        const addNormalizedNote = (sid, rawNote, idx) => {
-          if (!rawNote || typeof rawNote !== 'object') return;
-          const sd = getTargetSd(sid);
-          const body = stripHtmlToPlain(rawNote.text || rawNote.html || rawNote.content || rawNote.body || rawNote.note || rawNote.value || '');
-          sd.notes.push({
-            id: rawNote.id || uid('note'),
-            title: rawNote.title || rawNote.name || ('Nota ' + (idx + 1)),
-            text: body,
-            fontSize: rawNote.fontSize || 14,
-            bold: !!rawNote.bold,
-            pdfPage: rawNote.pdfPage || rawNote.page || null,
-            images: Array.isArray(rawNote.images) ? rawNote.images : []
-          });
-          importedNotesCount++;
-        };
-
-        const addNormalizedScripture = (sc) => {
-          if (!sc || typeof sc !== 'object') return;
-          const ref = sc.ref || sc.reference || sc.title || '';
-          const txt = stripHtmlToPlain(sc.text || sc.verseText || sc.content || '');
-          if (!ref && !txt) return;
-          if (!newScriptures.some(x => x.ref === ref && x.text === txt)) {
-            newScriptures.push({ id: sc.id || uid('scr'), ref, text: txt, comment: sc.comment || sc.note || '', createdAt: sc.createdAt || Date.now() });
-          }
-        };
-
-        // Import sessions array if present
-        if (Array.isArray(root.sessions)) {
-          root.sessions.forEach(sObj => {
-            if (!sObj || typeof sObj !== 'object') return;
-            const sid = sObj.id || matchDefaultSessionId(sObj.name) || uid('sess');
-            if (!newSessions.some(x => x.id === sid)) {
-              newSessions.push({ id: sid, name: sObj.name || 'Sessione', icon: sObj.icon || '📄', defaultSurface: sObj.defaultSurface || 'pdf', jwUrl: sObj.jwUrl || 'https://www.jw.org/it/', jwLabel: sObj.jwLabel || 'jw.org' });
-            }
-            const sd = getTargetSd(sid);
-            if (Array.isArray(sObj.notes)) sObj.notes.forEach((n, i) => addNormalizedNote(sid, n, i));
-            if (Array.isArray(sObj.scriptures)) sObj.scriptures.forEach(addNormalizedScripture);
-            if (sObj.pdfAnnotations && typeof sObj.pdfAnnotations === 'object') sd.pdfAnnotations = sObj.pdfAnnotations;
-            if (sObj.pdfImages && typeof sObj.pdfImages === 'object') sd.pdfImages = sObj.pdfImages;
-            if (sObj.nbStrokes && typeof sObj.nbStrokes === 'object') sd.nbStrokes = sObj.nbStrokes;
-            if (sObj.nbPages && Number(sObj.nbPages) > 0) sd.nbPages = Number(sObj.nbPages);
-          });
-        }
-
-        // Import sessionData map if present
-        if (root.sessionData && typeof root.sessionData === 'object') {
-          Object.entries(root.sessionData).forEach(([sKey, sData]) => {
-            if (!sData || typeof sData !== 'object') return;
-            const sid = matchDefaultSessionId(sKey) || sKey;
-            const sd = getTargetSd(sid);
-            if (Array.isArray(sData.notes)) sData.notes.forEach((n, i) => addNormalizedNote(sid, n, i));
-            if (sData.pdfAnnotations) sd.pdfAnnotations = sData.pdfAnnotations;
-            if (sData.pdfImages) sd.pdfImages = sData.pdfImages;
-            if (sData.nbStrokes) sd.nbStrokes = sData.nbStrokes;
-            if (sData.nbPages) sd.nbPages = Math.max(sd.nbPages, Number(sData.nbPages) || 1);
-          });
-        }
-
-        if (Array.isArray(root.savedScriptures)) root.savedScriptures.forEach(addNormalizedScripture);
-        if (Array.isArray(root.scriptures)) root.scriptures.forEach(addNormalizedScripture);
-        if (Array.isArray(root.bookmarks)) {
-          root.bookmarks.forEach(bm => { if (bm && !newBookmarks.some(x => x.id === bm.id)) newBookmarks.push(bm); });
-        }
-        if (Array.isArray(root.calendarEvents)) {
-          root.calendarEvents.forEach(ev => { if (ev && !newEvents.some(x => x.id === ev.id)) newEvents.push(ev); });
-        }
-
-        window.__pendingImportData = {
-          sessions: newSessions,
-          sessionData: newSessionData,
-          savedScriptures: newScriptures,
-          bookmarks: newBookmarks,
-          calendarEvents: newEvents,
-          calendarNotebook: root.calendarNotebook || state.calendarNotebook,
-          homePrefs: root.homePrefs ? Object.assign({}, state.homePrefs, root.homePrefs) : state.homePrefs
-        };
-
-        openModal('Conferma ripristino backup', `
-          <div class="space-y-2 text-xs sm:text-sm">
-            <p>Il file di backup è valido! Ecco i dati pronti per il ripristino:</p>
-            <ul class="list-disc pl-5 space-y-1 text-[#4E1A39] font-medium">
-              <li>Sessioni: <b>${newSessions.length}</b></li>
-              <li>Note trovate: <b>${importedNotesCount}</b></li>
-              <li>Scritture salvate: <b>${newScriptures.length}</b></li>
-              <li>Appuntamenti calendario: <b>${newEvents.length}</b></li>
-              <li>Segnalibri: <b>${newBookmarks.length}</b></li>
-            </ul>
-          </div>
-        `, `
-          <button onclick="closeModal()" class="px-4 py-2 rounded-full bg-white border border-[#E8D5DD] text-xs font-semibold">Annulla</button>
-          <button onclick="applyPendingBackupImport()" class="px-4 py-2 rounded-full bg-[#6B274F] text-white text-xs font-semibold">Ripristina ora</button>
-        `);
-      } catch (err) {
-        console.error('Import error:', err);
-        showToast('File di backup non valido o danneggiato');
-      }
-    }
-
-    function applyPendingBackupImport() {
-      const p = window.__pendingImportData;
-      if (!p) return;
-      state.sessions = p.sessions;
-      state.sessionData = p.sessionData;
-      state.savedScriptures = p.savedScriptures;
-      state.bookmarks = p.bookmarks;
-      state.calendarEvents = p.calendarEvents;
-      state.calendarNotebook = p.calendarNotebook;
-      state.homePrefs = p.homePrefs;
-      window.__pendingImportData = null;
-      scheduleSave();
-      closeModal();
-      renderHome();
-      renderSavedScripturesList();
-      if (state.currentSessionId) renderNotesList();
-      showToast('Backup ripristinato con successo!');
     }
 
     // ==================== INITIALIZATION ====================
@@ -4474,6 +4696,11 @@
     }
 
     window.addEventListener('DOMContentLoaded', initApp);
+    window.addEventListener('pagehide', flushSaveNow);
+    window.addEventListener('beforeunload', flushSaveNow);
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') flushSaveNow();
+    });
   </script>
 </body>
 </html>
