@@ -175,6 +175,24 @@
       white-space: pre-wrap;
       word-break: break-word;
     }
+    .note-editor {
+      width: 100%;
+      min-height: 84px;
+      line-height: 1.55;
+      white-space: pre-wrap;
+      word-break: break-word;
+      overflow-wrap: break-word;
+      outline: none;
+    }
+    .note-editor strong,
+    .note-editor b {
+      font-weight: 700;
+    }
+    .note-editor:empty::before {
+      content: attr(data-placeholder);
+      color: #9E8594;
+      pointer-events: none;
+    }
 
     /* Swipe indicator pill */
     #pdf-swipe-badge {
@@ -2497,6 +2515,26 @@
     }
 
     // ==================== NOTES (FULL EXPAND + DELETE ALL + PASTE PREP) ====================
+    const savedNoteRanges = {};
+
+    document.addEventListener('selectionchange', () => {
+      const sel = window.getSelection();
+      if (!sel || sel.rangeCount === 0) return;
+      const range = sel.getRangeAt(0);
+      const containerNode = range.commonAncestorContainer;
+      const el = containerNode && containerNode.nodeType === 1 ? containerNode : containerNode?.parentElement;
+      const editor = el && el.closest ? el.closest('.note-editor[id]') : null;
+      if (editor && editor.id) {
+        savedNoteRanges[editor.id] = range.cloneRange();
+      }
+    });
+
+    function getNoteHtmlContent(n) {
+      if (!n) return '';
+      if (typeof n.html === 'string' && n.html.length > 0) return n.html;
+      return escapeHtml(n.text || '').replace(/\n/g, '<br>');
+    }
+
     function autoResizeTextarea(el) {
       if (!el) return;
       el.style.height = 'auto';
@@ -2531,6 +2569,7 @@
     function renderNotesList() {
       const container = document.getElementById('notes-list-container');
       if (!container) return;
+      const prevScrollTop = container.scrollTop;
       if (!state.currentSessionId) {
         updateNotesFilterBarUI(0, 0);
         container.innerHTML = `<div class="text-center text-xs text-[#765B6B] py-8">Apri una sessione di studio per visualizzare o aggiungere note.</div>`;
@@ -2573,7 +2612,6 @@
 
       container.innerHTML = visibleNotes.map((n, idx) => {
         const fSize = n.fontSize || 14;
-        const boldCls = n.bold ? 'font-bold' : '';
         const imgHtml = Array.isArray(n.images) && n.images.length
           ? `<div class="flex flex-wrap gap-1.5 mt-2">${n.images.map((im, imIdx) => `
               <div class="relative inline-block">
@@ -2595,33 +2633,43 @@
             </div>
 
             <div class="flex flex-wrap items-center gap-1 text-[11px] border-y border-[#F3E8EE] py-1">
-              <button onclick="changeNoteFont('${n.id}', -1)" class="px-1.5 py-0.5 rounded bg-[#FAF5F8] border border-[#E8D5DD] font-bold">A−</button>
-              <button onclick="changeNoteFont('${n.id}', 1)" class="px-1.5 py-0.5 rounded bg-[#FAF5F8] border border-[#E8D5DD] font-bold">A+</button>
-              <button onclick="toggleNoteBold('${n.id}')" class="px-2 py-0.5 rounded border border-[#E8D5DD] font-bold ${n.bold ? 'bg-[#6B274F] text-white' : 'bg-[#FAF5F8]'}">B</button>
+              <button type="button" onpointerdown="event.preventDefault()" onmousedown="event.preventDefault()" onclick="changeNoteFont('${n.id}', -1)" class="px-1.5 py-0.5 rounded bg-[#FAF5F8] border border-[#E8D5DD] font-bold">A−</button>
+              <button type="button" onpointerdown="event.preventDefault()" onmousedown="event.preventDefault()" onclick="changeNoteFont('${n.id}', 1)" class="px-1.5 py-0.5 rounded bg-[#FAF5F8] border border-[#E8D5DD] font-bold">A+</button>
+              <button type="button" onpointerdown="event.preventDefault()" onmousedown="event.preventDefault()" onclick="toggleNoteBold('${n.id}')" class="px-2 py-0.5 rounded border border-[#E8D5DD] font-bold bg-[#FAF5F8] hover:bg-[#F3E5EC] text-[#4E1A39]" title="Seleziona del testo e tocca B per il grassetto">B</button>
               <label class="prep-only cursor-pointer px-1.5 py-0.5 rounded bg-[#FAF5F8] border border-[#E8D5DD] font-medium">
                 + Foto
                 <input type="file" accept="image/*" class="hidden" onchange="addNoteImage(event, '${n.id}')" />
               </label>
               <div class="ml-auto flex items-center gap-1">
                 <span class="text-[#765B6B]">Pag.</span>
-                <input type="number" min="1" value="${n.pdfPage || ''}" onchange="setNotePdfPage('${n.id}', this.value)" class="w-11 px-1 py-0.5 rounded border border-[#E8D5DD] text-center bg-white" />
-                ${n.pdfPage ? `<button onclick="jumpToNotePage(${n.pdfPage})" class="px-1.5 py-0.5 rounded bg-[#6B274F] text-white font-semibold">Vai</button>` : ''}
+                <input
+                  type="number"
+                  min="1"
+                  inputmode="numeric"
+                  value="${n.pdfPage || ''}"
+                  onkeydown="if(event.key==='Enter'){ event.preventDefault(); setNotePdfPage('${n.id}', this.value); this.blur(); }"
+                  onchange="setNotePdfPage('${n.id}', this.value)"
+                  class="w-11 px-1 py-0.5 rounded border border-[#E8D5DD] text-center bg-white"
+                />
+                <span id="note-go-wrap-${n.id}">${n.pdfPage ? `<button type="button" onclick="jumpToNotePage(${n.pdfPage})" class="px-1.5 py-0.5 rounded bg-[#6B274F] text-white font-semibold">Vai</button>` : ''}</span>
               </div>
             </div>
 
-            <textarea
-              class="note-textarea text-[#2A1622] bg-white focus:outline-none ${boldCls}"
+            <div
+              id="note-ed-${n.id}"
+              class="note-editor text-[#2A1622] bg-white"
               style="font-size:${fSize}px;"
-              ${state.meetingMode ? 'readonly' : ''}
-              oninput="updateNoteText('${n.id}', this.value); autoResizeTextarea(this);"
-              placeholder="Scrivi qui la tua nota..."
-            >${escapeHtml(n.text || '')}</textarea>
+              contenteditable="${state.meetingMode ? 'false' : 'true'}"
+              data-placeholder="Scrivi qui la tua nota..."
+              oninput="handleNoteEditorInput('${n.id}', this)"
+              onpaste="handleNoteEditorPaste(event, '${n.id}', this)"
+            >${getNoteHtmlContent(n)}</div>
             ${imgHtml}
           </div>
         `;
       }).join('');
 
-      requestAnimationFrame(autoResizeAllNoteTextareas);
+      container.scrollTop = prevScrollTop;
     }
 
     function openAddNoteModal() {
@@ -2676,7 +2724,47 @@
 
     function updateNoteText(noteId, val) {
       const n = ensureSessionData(state.currentSessionId).notes.find(x => x.id === noteId);
-      if (n) { n.text = val; scheduleSave(); }
+      if (n) {
+        n.text = val;
+        n.html = escapeHtml(val).replace(/\n/g, '<br>');
+        scheduleSave();
+      }
+    }
+
+    function handleNoteEditorInput(noteId, edEl, isModal = false) {
+      const n = ensureSessionData(state.currentSessionId).notes.find(x => x.id === noteId);
+      if (!n || !edEl) return;
+      n.html = edEl.innerHTML;
+      n.text = edEl.innerText;
+      scheduleSave();
+      const otherEl = document.getElementById(isModal ? ('note-ed-' + noteId) : ('note-modal-ed-' + noteId));
+      if (otherEl && otherEl !== edEl) {
+        otherEl.innerHTML = edEl.innerHTML;
+      }
+    }
+
+    function handleNoteEditorPaste(e, noteId, edEl, isModal = false) {
+      e.preventDefault();
+      const plain = (e.clipboardData || window.clipboardData)?.getData('text/plain') || '';
+      if (!plain) return;
+      if (document.queryCommandSupported && document.queryCommandSupported('insertText')) {
+        document.execCommand('insertText', false, plain);
+      } else {
+        const sel = window.getSelection();
+        if (sel && sel.rangeCount > 0) {
+          const range = sel.getRangeAt(0);
+          range.deleteContents();
+          const frag = document.createDocumentFragment();
+          const lines = plain.split(/\r?\n/);
+          lines.forEach((line, i) => {
+            if (i > 0) frag.appendChild(document.createElement('br'));
+            frag.appendChild(document.createTextNode(line));
+          });
+          range.insertNode(frag);
+          range.collapse(false);
+        }
+      }
+      handleNoteEditorInput(noteId, edEl, isModal);
     }
 
     function changeNoteFont(noteId, delta) {
@@ -2684,24 +2772,72 @@
       if (!n) return;
       n.fontSize = Math.max(11, Math.min(28, (n.fontSize || 14) + delta));
       scheduleSave();
-      renderNotesList();
+      const inlineEd = document.getElementById('note-ed-' + noteId);
+      if (inlineEd) inlineEd.style.fontSize = n.fontSize + 'px';
+      const modalEd = document.getElementById('note-modal-ed-' + noteId);
+      if (modalEd) modalEd.style.fontSize = n.fontSize + 'px';
     }
 
-    function toggleNoteBold(noteId) {
+    function toggleNoteBold(noteId, customEditorId = null) {
+      if (state.meetingMode) return;
       const n = ensureSessionData(state.currentSessionId).notes.find(x => x.id === noteId);
       if (!n) return;
-      n.bold = !n.bold;
-      scheduleSave();
-      renderNotesList();
+      const edId = customEditorId || ('note-ed-' + noteId);
+      const ed = document.getElementById(edId);
+      if (!ed) return;
+
+      ed.focus({ preventScroll: true });
+      const sel = window.getSelection();
+      let hasSelectionInEd = false;
+
+      if (sel && sel.rangeCount > 0) {
+        const curRange = sel.getRangeAt(0);
+        if (ed.contains(curRange.commonAncestorContainer) && !curRange.collapsed) {
+          hasSelectionInEd = true;
+        }
+      }
+
+      if (!hasSelectionInEd && savedNoteRanges[edId]) {
+        const saved = savedNoteRanges[edId];
+        if (ed.contains(saved.commonAncestorContainer) && !saved.collapsed) {
+          sel.removeAllRanges();
+          sel.addRange(saved.cloneRange());
+          hasSelectionInEd = true;
+        }
+      }
+
+      if (!hasSelectionInEd) {
+        showToast('Evidenzia prima le parole da mettere in grassetto');
+        return;
+      }
+
+      document.execCommand('bold', false, null);
+      if (sel && sel.rangeCount > 0) {
+        savedNoteRanges[edId] = sel.getRangeAt(0).cloneRange();
+      }
+      n.bold = false;
+      handleNoteEditorInput(noteId, ed, !!customEditorId);
     }
 
     function setNotePdfPage(noteId, val) {
-      const n = ensureSessionData(state.currentSessionId).notes.find(x => x.id === noteId);
+      const sd = ensureSessionData(state.currentSessionId);
+      const n = sd.notes.find(x => x.id === noteId);
       if (!n) return;
       const num = parseInt(val, 10);
       n.pdfPage = isNaN(num) || num < 1 ? null : num;
       scheduleSave();
-      renderNotesList();
+
+      // Aggiorna solo il pulsante "Vai" e i contatori senza ricostruire la lista (nessuno salto in fondo!)
+      const goWrap = document.getElementById('note-go-wrap-' + noteId);
+      if (goWrap) {
+        goWrap.innerHTML = n.pdfPage
+          ? `<button type="button" onclick="jumpToNotePage(${n.pdfPage})" class="px-1.5 py-0.5 rounded bg-[#6B274F] text-white font-semibold">Vai</button>`
+          : '';
+      }
+      const hasPdfPage = activeSurface === 'pdf' && loadedPdfDoc && currentPdfPage >= 1;
+      const pageCount = hasPdfPage ? sd.notes.filter(item => Number(item.pdfPage) === Number(currentPdfPage)).length : 0;
+      updateNotesFilterBarUI(sd.notes.length, pageCount);
+      showToast(n.pdfPage ? `Nota collegata a Pag. ${n.pdfPage}` : 'Collegamento pagina rimosso');
     }
 
     function jumpToNotePage(pageNum) {
@@ -2795,21 +2931,24 @@
     function openNoteFullModal(noteId) {
       const n = ensureSessionData(state.currentSessionId).notes.find(x => x.id === noteId);
       if (!n) return;
+      const modalEdId = 'note-modal-ed-' + n.id;
       openModal(n.title || 'Nota', `
         <div class="space-y-3">
           <div class="flex items-center gap-2 text-xs">
-            <button onclick="changeNoteFont('${n.id}', -1); openNoteFullModal('${n.id}');" class="px-2.5 py-1 rounded-lg bg-[#FAF5F8] border border-[#E8D5DD] font-bold">A−</button>
-            <button onclick="changeNoteFont('${n.id}', 1); openNoteFullModal('${n.id}');" class="px-2.5 py-1 rounded-lg bg-[#FAF5F8] border border-[#E8D5DD] font-bold">A+</button>
-            <button onclick="toggleNoteBold('${n.id}'); openNoteFullModal('${n.id}');" class="px-2.5 py-1 rounded-lg border border-[#E8D5DD] font-bold ${n.bold ? 'bg-[#6B274F] text-white' : 'bg-[#FAF5F8]'}">B</button>
-            ${n.pdfPage ? `<button onclick="closeModal(); jumpToNotePage(${n.pdfPage});" class="ml-auto px-3 py-1 rounded-full bg-[#6B274F] text-white font-semibold">Vai a pag. ${n.pdfPage}</button>` : ''}
+            <button type="button" onpointerdown="event.preventDefault()" onmousedown="event.preventDefault()" onclick="changeNoteFont('${n.id}', -1)" class="px-2.5 py-1 rounded-lg bg-[#FAF5F8] border border-[#E8D5DD] font-bold">A−</button>
+            <button type="button" onpointerdown="event.preventDefault()" onmousedown="event.preventDefault()" onclick="changeNoteFont('${n.id}', 1)" class="px-2.5 py-1 rounded-lg bg-[#FAF5F8] border border-[#E8D5DD] font-bold">A+</button>
+            <button type="button" onpointerdown="event.preventDefault()" onmousedown="event.preventDefault()" onclick="toggleNoteBold('${n.id}', '${modalEdId}')" class="px-2.5 py-1 rounded-lg border border-[#E8D5DD] font-bold bg-[#FAF5F8] hover:bg-[#F3E5EC] text-[#4E1A39]" title="Seleziona del testo e tocca B per il grassetto">B</button>
+            ${n.pdfPage ? `<button type="button" onclick="closeModal(); jumpToNotePage(${n.pdfPage});" class="ml-auto px-3 py-1 rounded-full bg-[#6B274F] text-white font-semibold">Vai a pag. ${n.pdfPage}</button>` : ''}
           </div>
-          <textarea
-            rows="14"
-            class="w-full p-3 rounded-2xl border border-[#E8D5DD] leading-relaxed focus:outline-none ${n.bold ? 'font-bold' : ''}"
+          <div
+            id="${modalEdId}"
+            class="note-editor w-full p-3 rounded-2xl border border-[#E8D5DD] bg-white text-[#2A1622] leading-relaxed min-h-[260px] max-h-[56vh] overflow-y-auto"
             style="font-size:${n.fontSize || 15}px;"
-            ${state.meetingMode ? 'readonly' : ''}
-            oninput="updateNoteText('${n.id}', this.value); renderNotesList();"
-          >${escapeHtml(n.text || '')}</textarea>
+            contenteditable="${state.meetingMode ? 'false' : 'true'}"
+            data-placeholder="Scrivi qui la tua nota..."
+            oninput="handleNoteEditorInput('${n.id}', this, true)"
+            onpaste="handleNoteEditorPaste(event, '${n.id}', this, true)"
+          >${getNoteHtmlContent(n)}</div>
         </div>
       `);
     }
@@ -5133,6 +5272,7 @@
             id: noteId,
             title: title || ('Nota ' + (sd.notes.length + 1)),
             text: body,
+            html: (rawNote && typeof rawNote.html === 'string' && rawNote.html.length > 0) ? rawNote.html : '',
             fontSize,
             bold,
             pdfPage,
